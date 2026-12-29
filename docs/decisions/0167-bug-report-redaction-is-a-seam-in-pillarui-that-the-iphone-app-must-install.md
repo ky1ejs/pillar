@@ -12,3 +12,5 @@
 **What the environment reaches.** SwiftUI gives a sheet its presenter's environment, so the root's install covers compose, Settings, the snooze picker and an attachment's preview, which are all sheets, and every view in the main window's tree, `redactNativeSearch`'s background included. It doesn't reach a view in a window of its own or one a UIKit controller hosts; nothing in the app is one, except what the tests host in their own windows, which call `installsMailRedaction()`. A new view of that kind installs it again. `MailRedactionInstallTests` checks a sheet gets it and a window of its own doesn't.
 
 **Reopen if.** A view that shows mail is hosted outside the root's tree, or a second platform wants a mark of its own.
+
+**CI.** `SplashLayoutTests` reads the app's `LaunchMark.svg` and `Background` colour set, outside the package, so `scripts/ci-modules` lists both in `RUN_ALL` and a change to either runs every module's tests (decision 0165).
