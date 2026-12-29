@@ -30,17 +30,18 @@ extension MailModelTests {
         try screen.tap(SignInView.ID.button)
 
         let row = InboxView.ID.row("t-lunch")
-        try await screen.until("the fixture thread reaches the inbox") { screen.shows(row) }
-        let label = screen.label(of: row) ?? ""
-        #expect(label.contains("Lunch on Friday"), "Got: \(label)")
-        #expect(label.contains("Ada Fernsby, Bruno Quill"), "Got: \(label)")
+        // Each state an action leads to is waited for, not read once: under load the view can be a frame behind.
+        try await screen.until("the fixture thread reaches the inbox, from Lunch on Friday's senders") {
+            let label = screen.label(of: row) ?? ""
+            return label.contains("Lunch on Friday") && label.contains("Ada Fernsby, Bruno Quill")
+        }
         try screen.tap(row)
 
         try await screen.until("the thread opens") { screen.shows(ThreadView.ID.view("t-lunch")) }
         let first = ThreadView.ID.body("m-lunch-1")
-        try await screen.until("the first message's body shows") { screen.shows(first) }
-        let body = screen.label(of: first) ?? ""
-        #expect(body.contains("The new place on Elm Street opens at noon."), "Got: \(body)")
+        try await screen.until("the first message's plain text body shows") {
+            screen.label(of: first)?.contains("The new place on Elm Street opens at noon.") == true
+        }
         // The reply is in the same thread (FR-20); its body is HTML, in a web view.
         let reply = ThreadView.ID.body("m-lunch-2")
         try await screen.until("the reply's HTML shows in a web view") {
@@ -60,9 +61,10 @@ extension MailModelTests {
         let screen = try HostedScreen(Self.root(auth: auth, mail: mail))
         defer { screen.close() }
 
-        try await screen.until("the missing-access state shows") { screen.shows(InboxView.ID.failed) }
-        #expect(screen.allElements.contains { $0.accessibilityLabel == "Gmail Access Needed" },
-                "The title isn't \"Gmail Access Needed\"")
+        try await screen.until("the missing-access state shows, titled \"Gmail Access Needed\"") {
+            screen.shows(InboxView.ID.failed)
+                && screen.allElements.contains { $0.accessibilityLabel == "Gmail Access Needed" }
+        }
         #expect(!screen.shows(InboxView.ID.row("t-lunch")))
         try screen.tap(InboxView.ID.grantAccess)
         try await screen.until("the inbox fills") { screen.shows(InboxView.ID.row("t-lunch")) }
@@ -85,12 +87,13 @@ extension MailModelTests {
         defer { screen.close() }
 
         let row = InboxView.ID.row("t-garden")
-        try await screen.until("the cached inbox shows") { screen.shows(row) }
+        try await screen.until("the cached inbox shows, with triage unavailable") {
+            screen.shows(row) && screen.shows("inbox-triage-unavailable")
+        }
         #expect(auth.state == .starting)
         // No sync starts before the restore answers, so nothing says Gmail can't be reached.
         #expect(!screen.shows(InboxView.ID.syncError))
         #expect(mail.syncNote == nil)
-        #expect(screen.shows("inbox-triage-unavailable"))
         for action in ["inbox-select", "inbox-bulk-archive", "inbox-bulk-trash", "inbox-bulk-labels"] {
             #expect(!screen.shows(action), "\(action) was available before the account was restored")
         }
@@ -100,9 +103,9 @@ extension MailModelTests {
 
         try screen.tap(row)
         let body = ThreadView.ID.body("m-garden-1")
-        try await screen.until("the cached thread opens") { screen.shows(body) }
-        #expect(screen.label(of: body)?.contains("the tulip bulbs arrive next week") == true,
-                "Got: \(screen.label(of: body) ?? "nothing")")
+        try await screen.until("the cached thread opens with its text") {
+            screen.label(of: body)?.contains("the tulip bulbs arrive next week") == true
+        }
         #expect(try mail.store.inboxThreadIDs().contains("t-garden"))
         #expect(auth.state == .starting)
     }
