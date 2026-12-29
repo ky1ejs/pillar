@@ -27,7 +27,7 @@ repo="$tmp/repo"
 build="$repo/ios/build"
 source_file="$repo/ios/PillarMac/MainWindowView.swift"
 mkdir -p "$repo/scripts" "$(dirname "$source_file")" "$tmp/bin" "$tmp/Xcode"
-cp "$ROOT/scripts/test-mac" "$ROOT/scripts/check-ios-warnings" "$repo/scripts/"
+cp "$ROOT/scripts/test-mac" "$ROOT/scripts/check-ios-warnings" "$ROOT/scripts/check-mac-icon" "$repo/scripts/"
 echo '{"pins": []}' >"$repo/ios/Package.resolved"
 echo '// source' >"$source_file"
 

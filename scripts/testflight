@@ -511,7 +511,7 @@ cmd_upload() {
     die "ios/Config/Pillar.local.xcconfig doesn't exist, so the build would ship with sign-in off. Run scripts/testflight config first."
   check_upload_settings
   if [ "$PLATFORM" = mac ]; then
-    need_tools xcrun codesign pkgutil jq perl pgrep
+    need_tools xcrun codesign pkgutil jq perl pgrep iconutil sips assetutil
     lock_mac
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -573,6 +573,9 @@ EOF
   local options="$WORK/ExportOptions.plist" export_to=upload xcode_numbers=true installer=""
   if [ "$PLATFORM" = mac ]; then
     verify_app "$archive/Products/Applications/Pillar.app" "the archived app"
+    # App Store Connect refuses a Mac package without an icon only at the upload (decision 0160): checked before the export.
+    "$ROOT/scripts/check-mac-icon" "$archive/Products/Applications/Pillar.app" ||
+      die "the archived app's icon is missing or too small (above), so nothing was uploaded."
     export_to="export"
     xcode_numbers=false
     installer="<key>installerSigningCertificate</key><string>Mac Installer Distribution</string>"

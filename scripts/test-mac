@@ -61,7 +61,6 @@ TESTS_LOG="$BUILD/mac-tests.log"
 MAIL_TESTS_LOG="$BUILD/mac-mail-tests.log"
 RELEASE_LOG="$BUILD/mac-release.log"
 LAUNCH_LOG="$BUILD/mac-launch.log"
-ICONSET="$BUILD/mac-icon.iconset"
 CAPTURES="$BUILD/mac-captures"
 WARNED_FILES="$BUILD/mac-warned-files.txt"
 BUNDLE_ID=dev.kylejs.pillar.test-mac
@@ -141,7 +140,7 @@ if ! cmp -s "$IOS/Package.resolved" "$DERIVED/pillar-pins"; then
   cp "$IOS/Package.resolved" "$DERIVED/pillar-pins"
 fi
 
-rm -rf "$BUILD_LOG" "$MAIL_BUILD_LOG" "$TESTS_LOG" "$MAIL_TESTS_LOG" "$RELEASE_LOG" "$LAUNCH_LOG" "$CAPTURES" "$ICONSET"
+rm -rf "$BUILD_LOG" "$MAIL_BUILD_LOG" "$TESTS_LOG" "$MAIL_TESTS_LOG" "$RELEASE_LOG" "$LAUNCH_LOG" "$CAPTURES"
 if [ -f "$WARNED_FILES" ]; then
   while IFS= read -r file; do
     if [ -d "$ROOT/$file" ]; then
@@ -352,23 +351,9 @@ entitlements=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -c
 com.apple.security.network.client=true" ] || die "the app is signed with entitlements other than the sandbox and outgoing network (decision 0125): ${entitlements:-none}"
 log "ok: the app embeds every framework it loads, and is signed with the sandbox and outgoing network only"
 
-# 3. The icon. App Store Connect refuses a Mac package whose app has none (ITMS-90236, decision 0160), and finds out only
-# at the upload. Info.plist names it, the ICNS it names holds the 1024 px image (the 512 pt @2x one), and so does
-# Assets.car, which macOS 26 and later read first.
-icon_file=$(plutil -extract CFBundleIconFile raw -o - "$APP/Contents/Info.plist" 2>/dev/null) \
-  || die "the app's Info.plist has no CFBundleIconFile, so it has no icon (decision 0160): see ASSETCATALOG_COMPILER_APPICON_NAME in ios/project.yml."
-icon_name=$(plutil -extract CFBundleIconName raw -o - "$APP/Contents/Info.plist" 2>/dev/null) \
-  || die "the app's Info.plist has no CFBundleIconName, so it has no icon (decision 0160): see ASSETCATALOG_COMPILER_APPICON_NAME in ios/project.yml."
-icns="$APP/Contents/Resources/${icon_file%.icns}.icns"
-[ -f "$icns" ] || die "Info.plist names the icon $icon_file, but the app has no ${icns#"$APP/"}."
-rm -rf "$ICONSET"
-iconutil -c iconset -o "$ICONSET" "$icns" >/dev/null 2>&1 || true
-[ "$(sips -g pixelWidth "$ICONSET/icon_512x512@2x.png" 2>/dev/null | awk '/pixelWidth/ { print $2 }')" = 1024 ] \
-  || die "${icns#"$APP/"} has no 1024 px image (the 512 pt @2x one): the post-build script of PillarMac in ios/project.yml makes it."
-assetutil --info "$APP/Contents/Resources/Assets.car" 2>/dev/null \
-  | jq -e --arg name "$icon_name" 'any(.[]; (.Name? == $name) and (.PixelWidth? == 1024))' >/dev/null \
-  || die "Assets.car has no 1024 px image named $icon_name: see PillarMac/Assets.xcassets/AppIcon.appiconset."
-log "ok: the app's icon is named in Info.plist and ${icns#"$APP/"} and Assets.car hold its 1024 px image"
+# 3. The icon, which App Store Connect checks only at the upload (ITMS-90236, decision 0160). scripts/testflight runs the
+# same check on the archived app.
+"$ROOT/scripts/check-mac-icon" "$APP" || exit 1
 
 # 4. It stays running. ApplePersistenceIgnoreState, so that macOS doesn't ask about windows an earlier run left.
 "$APP/Contents/MacOS/Pillar" -ApplePersistenceIgnoreState YES </dev/null >"$LAUNCH_LOG" 2>&1 &
