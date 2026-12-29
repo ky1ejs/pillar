@@ -3,6 +3,7 @@ import PillarAuth
 import PillarAvatars
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 
 /// The app's root: the sign-in screen when signed out, the main view when signed in, under the splash while the
@@ -14,6 +15,7 @@ struct RootView: View {
     @Environment(\.pillarAnimates) private var pillarAnimates
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.mailRedactor) private var mailRedactor
     @State private var splashStart = Date.now
     @State private var splashDone = false
     #if DEBUG
@@ -59,6 +61,8 @@ struct RootView: View {
         }
         .animation(Self.splashDismissalAnimation(
             animates: pillarAnimates, screen: screen, hasInboxRows: !mail.threads.isEmpty), value: splashDone)
+        // The app doesn't start without the redaction that keeps mail out of bug report screenshots.
+        .onAppear { requireMailRedaction(mailRedactor) }
         #if DEBUG
         .onChange(of: splashDone) {
             if splashDone { onSplashDismissed?() }

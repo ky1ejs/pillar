@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import Pillar
+@testable import PillarUI
 
 struct LetterDropTests {
     @Test func theLetterStartsAboveTheBoxAndTilted() {

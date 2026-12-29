@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Pillar
+@testable import PillarUI
 
 struct SplashGateTests {
     @Test func waitsForTheFirstLetterToLand() {

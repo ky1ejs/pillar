@@ -286,7 +286,7 @@ struct ThreadAvatarTests {
     /// The pixels of `box` (points) in the colour of the initials.
     private func letterPixels(of image: UIImage, in box: CGRect) throws -> Int {
         let (data, width, _) = try pixelBuffer(image)
-        let resolved = Brand.letter.resolve(in: EnvironmentValues())
+        let resolved = Color(hex: 0xF6F1E7).resolve(in: EnvironmentValues())
         let target = [resolved.red, resolved.green, resolved.blue].map { Int(($0 * 255).rounded()) }
         var count = 0
         for y in Int((box.minY * image.scale).rounded())..<Int((box.maxY * image.scale).rounded()) {

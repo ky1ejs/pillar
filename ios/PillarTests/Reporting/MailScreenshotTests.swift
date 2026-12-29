@@ -6,6 +6,7 @@ import PillarAvatars
 import PillarContacts
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 import Testing
 import UIKit
@@ -414,7 +415,7 @@ private final class Screen {
     init(_ view: some View) throws {
         scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: view)
+        window.rootViewController = UIHostingController(rootView: view.installsMailRedaction())
         window.isHidden = false
     }
 

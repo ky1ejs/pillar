@@ -3,6 +3,7 @@ import PillarAuth
 import PillarAvatars
 import PillarStore
 import PillarSync
+import PillarUI
 import SwiftUI
 
 struct ThreadTriageActions: Equatable, Sendable {

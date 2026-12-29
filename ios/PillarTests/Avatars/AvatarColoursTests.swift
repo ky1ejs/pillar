@@ -12,7 +12,7 @@ struct AvatarColoursTests {
     private static let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
 
     @Test func theInitialsAreInTheBrandsLetterColour() throws {
-        #expect(try drawn(nil, .light, .standard).count(Brand.letter) > 20)
+        #expect(try drawn(nil, .light, .standard).count(Color(hex: 0xF6F1E7)) > 20)
     }
 
     /// Behind a photo with transparent parts is iOS's `systemGray5`, in each appearance.
