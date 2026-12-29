@@ -513,6 +513,13 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     var onContentProcessEnd: ((_ reloading: Bool) -> Void)?
     /// For tests: false loads the next mail with no image check, to show that nothing remote loads without it.
     var checksRemoteImages = true
+    /// For tests: whether a measurement is under way or a fit is still owed, so a test can wait for the page to settle
+    /// rather than for a time (decision 0176). A measurement that a newer one replaces ends at its next step. One that
+    /// gave up on a viewport that never matched the view reports its height and owes a fit (`fitsAgain`), which the next
+    /// content change makes. So this goes false once the newest measurement has fitted the page and reported its
+    /// height, or has given up a second time at the same width, when the page keeps its zoom until the width changes.
+    var isMeasuring: Bool { measurementsUnderWay > 0 || fitsAgain }
+    private var measurementsUnderWay = 0
     #endif
 
     /// `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
@@ -745,7 +752,13 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         fitsAgain = false
         measurement += 1
         let this = measurement
+        #if DEBUG
+        measurementsUnderWay += 1
+        #endif
         Task {
+            #if DEBUG
+            defer { measurementsUnderWay -= 1 }
+            #endif
             // A zoomed-out page lays out wider, which can widen the content again, so zoom up to three times. A
             // read whose viewport isn't yet the view's width is from mid-resize: wait for the next frame and read
             // again, and if it never matches, keep the zoom and fit again on the next content change,

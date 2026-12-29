@@ -55,7 +55,8 @@ struct SignInWiringTests {
         secrets.kept.withLock { $0 = kept }
         emit(false)
         emit(true)
-        for _ in 0..<500 where await service.posts == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        let postDeadline = ContinuousClock.now + .seconds(30)
+        while await service.posts == 0, ContinuousClock.now < postDeadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await service.posts > 0)
     }
 

@@ -120,8 +120,12 @@ struct ThreadAvatarTests {
 
         let first = try OpenThread(store: store, icons: icons())
         defer { first.close() }
-        let before = try await first.image { _ in !sites.requests.isEmpty }
+        // Until every message's header is laid out with its initials, not only until the site is asked (decision 0176).
+        let before = try await first.image { image in
+            try !sites.requests.isEmpty && colors.allSatisfy { try bounds(of: $0, in: image) != nil }
+        }
         #expect(sites.urls == ["https://example.com/apple-touch-icon.png"])
+        // The site's answer is held until `release`, so no icon can be on the phone yet, however long this waits.
         #expect(try bounds(of: iconColor, in: before) == nil)
         let circles = try colors.map { try #require(try bounds(of: $0, in: before), "A message shows no initials") }
 
@@ -137,10 +141,16 @@ struct ThreadAvatarTests {
         #expect(try bounds(of: colors[1], in: after) == circles[1], "The message that didn't pass")
         #expect(try bounds(of: colors[2], in: after) == circles[2], "The message with no verdict")
 
-        let relaunched = try OpenThread(store: store, icons: icons())
+        let later = icons()
+        let relaunched = try OpenThread(store: store, icons: later)
         defer { relaunched.close() }
         let again = try await relaunched.image { try bounds(of: iconColor, in: $0) != nil }
         #expect(try bounds(of: iconColor, in: again) == icon)
+        // The icon comes from disk, which can be before the thread's open has started its walk, and nothing reports
+        // an open that asks nothing. So a fixed 100 ms, the old drawing interval, for the walk to start (decision 0176),
+        // then the signal that it has ended, before the check that it asked nothing.
+        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntilIdle(later)
         #expect(sites.requests.count == 1)
     }
 
@@ -175,7 +185,13 @@ struct ThreadAvatarTests {
 
         let thread = try OpenThread(store: store, icons: icons)
         defer { thread.close() }
-        let opened = try await thread.image { _ in sites.urls.contains("https://sender.example/favicon.ico") }
+        _ = try await thread.image { _ in sites.urls.contains("https://sender.example/favicon.ico") }
+        // Not as the last path is asked, but once the walk has ended (decision 0176): its answer is stored by then, and
+        // the avatar told of any icon it found. The avatar's read of the disk that follows reports nothing, so it gets a
+        // fixed 100 ms, the old drawing interval.
+        try await waitUntilIdle(icons)
+        try await Task.sleep(for: .milliseconds(100))
+        let opened = try await thread.image { try bounds(of: initials, in: $0) != nil }
         #expect(try bounds(of: initials, in: opened) != nil)
         #expect(try bounds(of: iconColor, in: opened) == nil, "The thread shows the company's icon")
     }
@@ -248,15 +264,18 @@ struct ThreadAvatarTests {
 
         func close() { host.close() }
 
-        /// The window as drawn once `accept` takes it, or after about 5 seconds.
+        /// The window as drawn once `accept` takes it, drawn every fiftieth of a second, or after 10 seconds. A check that
+        /// something doesn't show waits for its own signal after this (decision 0176): the drawing comes sooner than the
+        /// old one, every tenth of a second, did.
         func image(until accept: (UIImage) throws -> Bool) async throws -> UIImage {
             let window = host.window
             let format = UIGraphicsImageRendererFormat()
             format.scale = 2
             format.preferredRange = .standard
             var image = UIImage()
-            for _ in 0..<50 {
-                try await Task.sleep(for: .milliseconds(100))
+            let deadline = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
                 image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
                 }

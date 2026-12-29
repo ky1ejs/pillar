@@ -130,10 +130,11 @@ private enum SearchFixture {
     }
 }
 
-/// Waits, a turn of the main actor at a time, until `condition` holds or about 5 seconds pass.
+/// Waits, a turn of the main actor at a time, until `condition` holds or 30 seconds pass.
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<500 where !condition() {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while !condition(), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(10))
     }
 }

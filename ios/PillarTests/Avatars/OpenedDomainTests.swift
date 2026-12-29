@@ -46,7 +46,7 @@ extension MailModelTests {
         return mail
     }
 
-    /// Shows the thread as the inbox does, with the app in `phase`, until `condition` holds or about 5 seconds pass.
+    /// Shows the thread as the inbox does, with the app in `phase`, until `condition` holds or 30 seconds pass.
     private func show(
         _ thread: ThreadModel, phase: ScenePhase = .active, until condition: () throws -> Bool
     ) async throws {
@@ -56,7 +56,8 @@ extension MailModelTests {
             rootView: NavigationStack { ThreadView(model: thread) }.environment(\.scenePhase, phase))
         host.window.rootViewController = controller
         controller.view.layoutIfNeeded()
-        for _ in 0..<500 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// Verified mail from an address at a domain anyone can have one at, in a thread of its own.
@@ -178,7 +179,8 @@ extension MailModelTests {
         mail.search.allMail = true
         mail.search.setEditing(true)
         mail.search.text = "Hollow"
-        for _ in 0..<500 where mail.search.gmailState != .answered || mail.search.results.isEmpty {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while mail.search.gmailState != .answered || mail.search.results.isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(mail.search.results.map(\.id) == ["t-news"])

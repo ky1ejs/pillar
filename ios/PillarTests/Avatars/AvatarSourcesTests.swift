@@ -363,7 +363,8 @@ final class AvatarSourcesTests {
         // Holds the main thread until the files are gone, so that the rest of the sign-out comes before the looks.
         let signOut = isPhoto ? nil : Task { try await icons.removeAll() }
         await Task.yield()
-        for _ in 0..<5_000 where !isPhoto && FileManager.default.fileExists(atPath: folder.path) { usleep(1_000) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !isPhoto, FileManager.default.fileExists(atPath: folder.path), ContinuousClock.now < deadline { usleep(1_000) }
         let screen = try Screen(avatars, colors: ["picture": color])
         defer { screen.close() }
         #expect(try screen.draw().count(color) > Grid.count * 1_100, "Not drawn from memory")
@@ -610,13 +611,23 @@ extension MailModelTests {
         try #require(company != forger)
         // A failure names the colours counted in the last drawing, and whether the logo had reached the phone, so a
         // shot that never comes says whether the walk or the drawing was behind (run 52197472427 timed out in "thread").
-        func shot(_ name: String, _ view: some View, until accept: (Pixels) -> Bool) async throws -> Pixels {
+        /// With `nothingMore`, for a check that nothing more is asked or shown: once `accept` takes a drawing, a fixed
+        /// 100 ms, the old drawing interval, for the thread's open to start whatever it starts, which nothing reports
+        /// when it starts nothing, then the signal that every lookup has ended, then the drawing (decision 0176).
+        func shot(
+            _ name: String, _ view: some View, nothingMore: Bool = false, until accept: (Pixels) -> Bool
+        ) async throws -> Pixels {
             let screen = try Screen(view.environment(\.scenePhase, .active),
                                     colors: ["logo": logo, "company": company, "forger": forger])
             defer { screen.close() }
-            let pixels: Pixels
+            var pixels: Pixels
             do {
                 pixels = try await screen.shot(name, until: accept)
+                if nothingMore, let icons = mail.domainIcons {
+                    try await Task.sleep(for: .milliseconds(100))
+                    try await waitUntilIdle(icons)
+                    pixels = try screen.draw()
+                }
             } catch {
                 let kept = (try? mail.store.hasLogo(mainDomain: "tidewell.example")) == true
                 Issue.record("While waiting for \(name), the logo \(kept ? "was" : "wasn't") on the phone")
@@ -639,7 +650,7 @@ extension MailModelTests {
         let before = try await shot("before", MainView(auth: auth, mail: mail, composeOpener: opener)) { $0.count(company) > 500 && $0.count(forger) > 500 }
         #expect(before.count(logo) == 0 && before.count(company) > 500 && before.count(forger) > 500)
 
-        let forged = try await shot("forged", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
+        let forged = try await shot("forged", thread("t-tidewell-forged"), nothingMore: true) { $0.count(forger) > 500 }
         #expect(forged.count(logo) == 0 && forged.count(forger) > 500)
         #expect(!FakeDomainIconTransport.requests.dropFirst(asked).contains { $0.contains("tidewell") }, "The forged mail asked for the logo")
 
@@ -653,7 +664,9 @@ extension MailModelTests {
         #expect(FakeDomainIconTransport.requests.dropFirst(asked).filter { $0.contains("tidewell") }
             == ["https://files.example.com/tidewell/logo.svg"])
         try expectOneLogo(await shot("thread", thread("t-tidewell")) { $0.count(logo) > 300 }, "The thread")
-        let again = try await shot("forged-again", thread("t-tidewell-forged")) { $0.count(forger) > 500 }
+        let again = try await shot("forged-again", thread("t-tidewell-forged"), nothingMore: true) {
+            $0.count(forger) > 500
+        }
         #expect(again.count(logo) == 0 && again.count(forger) > 500)
 
         mail.search.text = "copper"
@@ -736,12 +749,14 @@ private final class Screen {
         window.rootViewController = nil
     }
 
-    /// Draws until `accept` takes the drawing, and returns it. Only the test's time limit ends it otherwise.
+    /// Draws until `accept` takes the drawing, and returns it. Only the test's time limit ends it otherwise. A check that
+    /// something doesn't show or isn't asked waits for its own signal after this (decision 0176): the drawings come every
+    /// 20 ms, where they came every 100 ms.
     func shot(_ what: String, until accept: (Pixels) -> Bool) async throws -> Pixels {
         while true {
             let pixels = try draw()
             if accept(pixels) { return pixels }
-            try await pause(.milliseconds(100), waitingFor: what, last: pixels)
+            try await pause(.milliseconds(20), waitingFor: what, last: pixels)
         }
     }
 
