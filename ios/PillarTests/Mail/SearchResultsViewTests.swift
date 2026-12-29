@@ -27,7 +27,7 @@ struct SearchResultsViewTests {
         try await screen.search("tulip")
         try await screen.until("the garden thread is found") { screen.shows(SearchID.row("t-garden")) }
         #expect(screen.label(of: SearchID.row("t-garden"))?.contains("Garden club minutes") == true)
-        #expect(!screen.shows(InboxView.ID.list), "The inbox list shows beside the results")
+        try await screen.until("the results replace the inbox list") { !screen.shows(InboxView.ID.list) }
         try await screen.open(SearchID.row("t-garden"))
         try await screen.until("the result opens its thread") {
             screen.label(of: ThreadView.ID.body("m-garden-1"))?.contains("the tulip bulbs arrive next week") == true
@@ -35,7 +35,7 @@ struct SearchResultsViewTests {
         #expect(screen.label(of: ThreadView.ID.subject) == "Garden club minutes")
         try await screen.back()
         try await screen.until("back returns to the results") { screen.shows(SearchID.row("t-garden")) }
-        #expect(screen.searchText == "tulip", "The search text changed")
+        try await screen.until("the search field keeps the text") { screen.searchText == "tulip" }
 
         try await screen.search("coast")
         try await screen.until("no results") { screen.shows(SearchID.noResults) }
@@ -130,7 +130,7 @@ struct SearchResultsViewTests {
         try await screen.until("the results are run again") { screen.shows(SearchID.noResults) }
         #expect(!screen.shows(SearchID.row("t-garden")))
         #expect(screen.value(of: SearchID.allMail) == "0")
-        #expect(screen.searchText == "tulip")
+        try await screen.until("the search field keeps the text") { screen.searchText == "tulip" }
     }
 
     /// FR-30: with Gmail unreachable, on the store an earlier sync left, a search finds a cached thread, and its row
@@ -291,7 +291,7 @@ private final class SearchScreen {
 
     /// Turns the All Mail switch on, as a tap or VoiceOver's double-tap does.
     func turnOnAllMail() async throws {
-        #expect(value(of: SearchID.allMail) == "0", "All Mail was already on")
+        try await until("the All Mail switch shows, off") { value(of: SearchID.allMail) == "0" }
         try activate(SearchID.allMail)
         try await until("All Mail is on") { value(of: SearchID.allMail) == "1" }
     }
@@ -307,13 +307,15 @@ private final class SearchScreen {
     func back() async throws {
         try await press("BackButton")
         try await until("the thread closes") { !elements("BackButton").contains { $0.accessibilityLabel == "Inbox" } }
+        // The pop takes the search field out of the window and puts it back as it ends.
+        try await settle()
     }
 
     /// The search field's close button, as a tap presses it, which ends the search session.
     func closeSearch() async throws {
         try await settle()
-        let close = try #require(
-            Self.tree(window).first { $0 is UIControl && $0.accessibilityLabel == "close" } as? UIControl, "No close button")
+        try await until("the close button shows") { closeButton != nil }
+        let close = try #require(closeButton, "No close button")
         close.performPrimaryAction()
         try await until("the search session ends") { !mail.search.isActive }
     }
@@ -321,8 +323,15 @@ private final class SearchScreen {
     /// Presses the navigation bar button `id`, as a tap does: its primary action runs.
     func press(_ id: String) async throws {
         try await settle()
-        let control = try #require(elements(id).first { $0 is UIControl } as? UIControl, "No button \(id)")
-        control.performPrimaryAction()
+        try await until("the button \(id) shows") { control(id) != nil }
+        let button = try #require(control(id), "No button \(id)")
+        button.performPrimaryAction()
+    }
+
+    private func control(_ id: String) -> UIControl? { elements(id).first { $0 is UIControl } as? UIControl }
+
+    private var closeButton: UIControl? {
+        Self.tree(window).first { $0 is UIControl && $0.accessibilityLabel == "close" } as? UIControl
     }
 
     /// Waits for the window's transitions to end, such as the search field's presentation as it takes the cursor
