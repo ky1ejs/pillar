@@ -1,11 +1,8 @@
 #if DEBUG
-import Bugger
 import CoreFoundation
+import Foundation
 import Observation
-import PillarAvatars
 import PillarSync
-import SwiftUI
-import UIKit
 
 /// Debug builds only, and only when launched with `--pillar-ui-tests` beside `--pillar-fake-auth=<mode>`: lets the
 /// UI tests run every case in one launch of the app. A launch takes most of a UI test's time on CI, so the tests
@@ -23,21 +20,18 @@ import UIKit
 ///
 /// The notification `releaseName` lets the fake Gmail's held answers go (`FakeGmailServer.releaseHeldAnswers()`), and
 /// `quitName` ends the app, as XCTest's `terminate()` would but without its wait, for a test that times a cold launch.
-/// `pasteName` pastes the pasteboard into the recipient field that has the cursor (`RecipientKeyHandler.pasteForUITests()`).
+/// An app target adds names of its own, with what each does (`commands`).
 ///
 /// With the flag, the app turns animations off too (`PillarApp`): the tests wait for each one to finish, and none
 /// is under test.
 @MainActor
 @Observable
-final class UITestScenarios {
+public final class UITestScenarios {
     static let argument = "--pillar-ui-tests"
     static let scenarioPrefix = "dev.kylejs.pillar.ui-tests.scenario."
-    static let labelID = "ui-test-scenario"
+    public static let labelID = "ui-test-scenario"
     static let releaseName = "dev.kylejs.pillar.ui-tests.release-gmail"
-    static let reportName = "dev.kylejs.pillar.ui-tests.report"
-    static let reportRequested = Notification.Name(reportName)
     static let quitName = "dev.kylejs.pillar.ui-tests.quit"
-    static let pasteName = "dev.kylejs.pillar.ui-tests.paste"
     static let keepStore = "keep-store"
 
     static let authModes = [
@@ -48,14 +42,16 @@ final class UITestScenarios {
     static let gmailModes = FakeGmailServer.Mode.allCases.map(\.rawValue)
 
     /// What `labelID` reads: the scenario and the switches since launch.
-    private(set) var label: String
+    public private(set) var label: String
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private let commands: [String: @MainActor () async -> Void]
     @ObservationIgnored private let onSwitch: @MainActor (_ arguments: [String]) async -> Void
 
     /// Starts listening when `arguments` ask for it; nil otherwise. `onSwitch` gets the launch arguments the
-    /// scenario stands for.
+    /// scenario stands for. `commands` are more notifications to listen for, by name, with what each does.
     static func listen(
         arguments: [String],
+        commands: [String: @MainActor () async -> Void] = [:],
         onSwitch: @escaping @MainActor (_ arguments: [String]) async -> Void
     ) -> UITestScenarios? {
         guard arguments.contains(argument),
@@ -67,13 +63,17 @@ final class UITestScenarios {
         if let gmail = AppEnvironment.value(of: AppEnvironment.fakeGmailArgument, in: arguments) ?? (keeps ? "fixture" : nil) {
             scenario += ".\(gmail)" + (keeps ? ".\(keepStore)" : "")
         }
-        let scenarios = UITestScenarios(label: "\(scenario) 0", onSwitch: onSwitch)
+        let scenarios = UITestScenarios(label: "\(scenario) 0", commands: commands, onSwitch: onSwitch)
         scenarios.observe()
         return scenarios
     }
 
-    private init(label: String, onSwitch: @escaping @MainActor (_ arguments: [String]) async -> Void) {
+    private init(
+        label: String, commands: [String: @MainActor () async -> Void],
+        onSwitch: @escaping @MainActor (_ arguments: [String]) async -> Void
+    ) {
         self.label = label
+        self.commands = commands
         self.onSwitch = onSwitch
     }
 
@@ -115,13 +115,9 @@ final class UITestScenarios {
             FakeGmailServer.releaseHeldAnswers()
             return
         }
-        if name == Self.reportName {
-            NotificationCenter.default.post(name: Self.reportRequested, object: nil)
-            return
-        }
         if name == Self.quitName { exit(0) }
-        if name == Self.pasteName {
-            await RecipientKeyHandler.pasteForUITests()
+        if let command = commands[name] {
+            await command()
             return
         }
         guard name.hasPrefix(Self.scenarioPrefix) else { return }
@@ -143,7 +139,7 @@ final class UITestScenarios {
     private func observe() {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observer = Unmanaged.passUnretained(self).toOpaque()
-        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName, Self.quitName, Self.reportName, Self.pasteName] {
+        for name in Self.scenarios.map({ Self.scenarioPrefix + $0 }) + [Self.releaseName, Self.quitName] + commands.keys {
             CFNotificationCenterAddObserver(
                 center,
                 observer,
@@ -157,85 +153,6 @@ final class UITestScenarios {
                 nil,
                 .deliverImmediately
             )
-        }
-    }
-}
-
-/// Opens Bugger in place so the test can capture a focused field without touching it.
-struct UITestReportTrigger: View {
-    @Environment(\.buggerReport) private var report
-
-    var body: some View {
-        Color.clear.onReceive(NotificationCenter.default.publisher(for: UITestScenarios.reportRequested)) { _ in
-            report?()
-        }
-    }
-}
-
-/// The element the UI tests read the current scenario from. Too small and faint to see, but in the
-/// accessibility tree.
-struct UITestScenarioLabel: View {
-    let scenarios: UITestScenarios
-
-    var body: some View {
-        Text(scenarios.label)
-            .font(.system(size: 1))
-            .foregroundStyle(.clear)
-            .allowsHitTesting(false)
-            .accessibilityIdentifier(UITestScenarios.labelID)
-    }
-}
-/// The element the UI tests read the fake Gmail's sends from: its label is `sent=<count>`, the mails `messages.send`
-/// took since the scenario began (`FakeGmailServer.received`), and its value `<thread> <raw in base64>` for the last
-/// of them (`FakeGmailServer.lastSent`), or empty, for a test to parse. Read every quarter second, since the server
-/// isn't observable.
-struct FakeGmailSentLabel: View {
-    static let id = "fake-gmail-sent"
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            Text("sent=\(FakeGmailServer.received.count)")
-                .font(.system(size: 1))
-                .foregroundStyle(.clear)
-                .allowsHitTesting(false)
-                .accessibilityIdentifier(Self.id)
-                .accessibilityValue(FakeGmailServer.lastSent.map { "\($0.thread) \($0.raw.base64EncodedString())" } ?? "")
-        }
-    }
-}
-
-/// The element the UI tests read the fake Gmail's attachment fetches from: its label is `attachments=` and the
-/// message id of each `messages.attachments.get` request since the scenario began, in order, joined by commas
-/// (`FakeGmailServer.attachmentRequests`). The fixture mode answers a request as it arrives, so a test that sees one
-/// here knows its bytes are on their way to the cache. Read every quarter second, since the server isn't observable.
-struct FakeGmailAttachmentsLabel: View {
-    static let id = "fake-gmail-attachments"
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            Text("attachments=" + FakeGmailServer.attachmentRequests.joined(separator: ","))
-                .font(.system(size: 1))
-                .foregroundStyle(.clear)
-                .allowsHitTesting(false)
-                .accessibilityIdentifier(Self.id)
-        }
-    }
-}
-
-/// The element the UI tests read the requests for companies' icons from: its label is `icons=` and each URL asked for
-/// since launch, in order, joined by spaces (`FakeDomainIconTransport.requests`). Read every quarter second, since the
-/// transport isn't observable.
-struct FakeIconRequestsLabel: View {
-    static let id = "fake-icon-requests"
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            Text("icons=" + FakeDomainIconTransport.requests.joined(separator: " "))
-                .font(.system(size: 1))
-                .foregroundStyle(.clear)
-                .lineLimit(1)
-                .allowsHitTesting(false)
-                .accessibilityIdentifier(Self.id)
         }
     }
 }
