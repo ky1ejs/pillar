@@ -41,6 +41,20 @@ struct MailViewsTests {
         #expect(ids.contains(SearchID.results), "\(ids)")
     }
 
+    /// The tests' written-out identifiers are the view's own. Without this, a test that something isn't on screen would
+    /// pass on an identifier the view no longer has.
+    @Test func theWrittenOutSearchIdentifiersAreTheViews() {
+        #expect(MailFeature.SearchID.allMail == SearchID.allMail)
+        #expect(MailFeature.SearchID.results == SearchID.results)
+        #expect(MailFeature.SearchID.searching == SearchID.searching)
+        #expect(MailFeature.SearchID.noResults == SearchID.noResults)
+        #expect(MailFeature.SearchID.failed == SearchID.failed)
+        #expect(MailFeature.SearchID.askingGmail == SearchID.askingGmail)
+        #expect(MailFeature.SearchID.phoneOnly == SearchID.phoneOnly)
+        #expect(MailFeature.SearchID.loadMore == SearchID.loadMore)
+        #expect(MailFeature.SearchID.row("t-lunch") == SearchID.row("t-lunch"))
+    }
+
     /// Black in a bug report's screenshot (decision 0047). The iPhone also covers the whole screen during a search, so
     /// `MailScreenshotTests` can't tell a row that lost its own mark.
     @Test func aSearchResultIsMarkedAsMail() async throws {
