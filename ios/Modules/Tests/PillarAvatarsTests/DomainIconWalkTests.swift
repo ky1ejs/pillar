@@ -27,8 +27,6 @@ struct DomainIconWalkTests {
         let hosts: Mutex<[String: Site]>
         let clock = Mutex(Date(timeIntervalSince1970: 1_797_000_000))
         let online = Mutex(true)
-        /// How often the network's state has been asked for, which each walk does first.
-        let onlineChecks = Mutex(0)
         /// While true, every request waits.
         let held = Mutex(false)
         /// Requests to these hosts wait too.
@@ -73,10 +71,7 @@ struct DomainIconWalkTests {
                 store: store,
                 fetcher: DomainIconFetcher(transport: sites, trackers: TrackerHosts([]), suffixes: suffixes),
                 folder: folder, sharedMailboxes: shared,
-                isOnline: { [self] in
-                    onlineChecks.withLock { $0 += 1 }
-                    return online.withLock { $0 }
-                },
+                isOnline: { [self] in online.withLock { $0 } },
                 now: { [self] in clock.withLock { $0 } })
         }
 
@@ -581,12 +576,12 @@ struct DomainIconWalkTests {
         let fixture = try Fixture(["shop.example": main])
         defer { fixture.remove() }
         fixture.held.withLock { $0 = true }
-        try fixture.open("news.shop.example", "mail.shop.example")
-        try await wait("Not both started") {
-            fixture.onlineChecks.withLock { $0 } == 2 && !fixture.sites.requests.isEmpty
-        }
-        // Then long enough for the second to ask too, which it shouldn't.
-        try await Task.sleep(for: .milliseconds(300))
+        try fixture.open("news.shop.example")
+        try await wait("The first didn't ask") { !fixture.sites.requests.isEmpty }
+        // Only now, so that the first walk's request for the icon is the one the second can join.
+        let joins = fixture.icons.countJoins()
+        try fixture.open("mail.shop.example")
+        try await wait("The second didn't join the first's request") { joins.count == 1 }
         #expect(fixture.sites.requests.count == 1)
         #expect(fixture.walking == ["mail.shop.example", "news.shop.example"])
         fixture.held.withLock { $0 = false }
@@ -743,13 +738,18 @@ struct DomainIconWalkTests {
                                    "mail.shop.example": .icon])
         defer { fixture.remove() }
         fixture.heldHosts.withLock { $0 = ["mail.shop.example"] }
-        try fixture.open("a.mail.shop.example", "b.mail.shop.example")
+        try fixture.open("a.mail.shop.example")
+        try await wait("The first isn't at the parent") {
+            fixture.sites.urls.last == "https://mail.shop.example/apple-touch-icon.png"
+        }
+        // Only now, so that the first walk's request to the parent is the one the second can join.
+        let joins = fixture.icons.countJoins()
+        try fixture.open("b.mail.shop.example")
         try await wait("Not both at the parent") {
-            try fixture.sites.requests.count == 8
+            try joins.count == 1 && fixture.sites.requests.count == 8
                 && fixture.results == ["shop.example": "noIcon", "a.mail.shop.example": "noIcon",
                                         "b.mail.shop.example": "noIcon", "mail.shop.example": "-"]
         }
-        try await Task.sleep(for: .milliseconds(300))
         let asked = [
             "https://a.mail.shop.example/apple-touch-icon.png", "https://a.mail.shop.example/favicon.ico",
             "https://b.mail.shop.example/apple-touch-icon.png", "https://b.mail.shop.example/favicon.ico",

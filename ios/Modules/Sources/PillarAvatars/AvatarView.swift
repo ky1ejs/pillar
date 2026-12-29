@@ -59,7 +59,13 @@ public struct AvatarView: View {
 
     private var photo: CGImage? {
         guard let photos, photos.access.canRead else { return nil }
-        return found?.address == sender.address ? found?.photo : photos.photoInMemory(for: sender.address)
+        if let found, found.address == sender.address { return found.photo }
+        let photo = photos.photoInMemory(for: sender.address)
+        // A picture drawn from memory can go before the first look, which then finds none and changes no state: only this has it
+        // drawn again. With no picture there is nothing to go, and the look tells of one that lands. Unlike
+        // `withObservationTracking`'s, SwiftUI drops what `body` observes when the avatar goes.
+        if photo != nil { _ = photos.version }
+        return photo
     }
 
     private var domain: String? { isRecipient || verdict == .pass ? sender.domain : nil }
@@ -67,7 +73,9 @@ public struct AvatarView: View {
     private var company: (logo: CGImage?, icon: CGImage?)? {
         guard let domain else { return nil }
         if let loaded, loaded.domain == domain { return (loaded.logo, loaded.icon) }
-        return (icons?.logoInMemory(for: domain), icons?.iconInMemory(for: domain))
+        let logo = icons?.logoInMemory(for: domain), icon = icons?.iconInMemory(for: domain)
+        if logo != nil || icon != nil { _ = icons?.version } // As in `photo`.
+        return (logo, icon)
     }
 
     public var body: some View {
@@ -82,31 +90,36 @@ public struct AvatarView: View {
         .frame(maxWidth: diameter, maxHeight: diameter)
         .accessibilityIdentifier(Self.id(of: picture))
         .accessibilityHidden(true)
-        // Looks again when the row shows another sender, or when Contacts or the access to it changes.
-        .task(id: "\(sender.address) \(photos?.version ?? 0)") {
-            let address = sender.address
-            let photo = await photos?.photo(for: address)
-            guard !Task.isCancelled else { return }
-            found = photo.map { (address, $0) }
-        }
-        // Looks again when the row shows another sender, and in `loadCompany` when a logo or icon lands on disk or goes.
+        // Each starts again when the row shows another sender, and looks again when its source says that something changed. After
+        // four changes of the sender in a frame, which no screen makes, one can stay cancelled until the next sender. In a
+        // `.background` with an `.id` instead, both started twice as the avatar appeared, and again as a photo came or went.
+        .task(id: [AnyHashable(sender.address), AnyHashable(photos.map(ObjectIdentifier.init))]) { await loadPhoto() }
         .task(id: [AnyHashable(domain), AnyHashable(icons.map(ObjectIdentifier.init))]) { await loadCompany() }
     }
 
-    /// Reads the company's picture from disk now, and again after each change of `icons.version`, until cancelled. The version
-    /// can't be in the task's id: SwiftUI starts the task again for only one change in a frame, and the pictures of several
-    /// companies can land in one, so the later ones would never show.
+    /// Looks the contact's photo up now, and again after each change of Contacts or the access to it, until cancelled.
+    private func loadPhoto() async {
+        guard let photos else {
+            found = nil
+            return
+        }
+        let address = sender.address
+        await photos.changes.look {
+            let version = photos.version
+            let photo = await photos.photo(for: address)
+            // After a change meanwhile, no photo may only mean that the lookup was dropped. The next look tells.
+            guard !Task.isCancelled, photos.version == version else { return }
+            found = photo.map { (address, $0) }
+        }
+    }
+
+    /// Reads the company's picture from disk now, and again after each one that lands there or goes, until cancelled.
     private func loadCompany() async {
         guard let domain, let icons else {
             loaded = nil
             return
         }
-        // One change waits while a picture is read, however many come.
-        let (changes, change) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        change.yield()
-        for await _ in changes {
-            // Before the read, so a change during it leads to another.
-            withObservationTracking { _ = icons.version } onChange: { change.yield() }
+        await icons.changes.look {
             let logo = await icons.logo(for: domain)
             let icon = logo == nil ? await icons.icon(for: domain) : nil
             guard !Task.isCancelled else { return }

@@ -139,19 +139,21 @@ struct VerdictBackfillTests {
     @Test func aFailedMessageIsLeftForTheNextRunAndAMissingOneIsPassedOver() async throws {
         try await atUserInitiatedPriority {
             let gmail = FakeGmail()
-            addInbox(4, to: gmail)
+            addInbox(5, to: gmail)
             let store = try await olderStore(gmail)
-            gmail.refuse("messages/m4", status: 400)
-            gmail.delete("m3")
+            gmail.refuse("messages/m5", status: 400)
+            gmail.delete("m4")
+            // A 200 whose body is no message.
+            gmail.refuse("messages/m3", status: 200)
             let backfill = VerdictBackfill(client: gmail.client(), store: store)
 
-            #expect(try await backfill.run() == .init(stored: 2, skipped: 2))
+            #expect(try await backfill.run() == .init(stored: 2, skipped: 3))
             #expect(try verdicts(store) == ["m1": "pass", "m2": "pass"])
 
             gmail.clearCalls()
-            #expect(try await backfill.run() == .init(stored: 1, skipped: 1))
-            #expect(asked(gmail).sorted() == ["m3", "m4"])
-            #expect(try verdicts(store) == ["m1": "pass", "m2": "pass", "m4": "pass"])
+            #expect(try await backfill.run() == .init(stored: 2, skipped: 1))
+            #expect(asked(gmail).sorted() == ["m3", "m4", "m5"])
+            #expect(try verdicts(store) == ["m1": "pass", "m2": "pass", "m3": "pass", "m5": "pass"])
         }
     }
 
