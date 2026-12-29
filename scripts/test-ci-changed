@@ -107,6 +107,7 @@ scripts/test-modules|ios mac
 scripts/generate-ios-project|ios mac
 scripts/check-ios-launch|ios
 scripts/ci-modules|ios
+scripts/studio-queue|ios
 scripts/check-ios-warnings|ios mac
 .xcode-version|ios mac
 .github/workflows/mac-runner.yml|ios mac
@@ -118,6 +119,7 @@ scripts/test-ci-ui-tests|
 scripts/test-ci-targets|
 scripts/testflight-decide|
 scripts/test-testflight-decide|
+scripts/test-studio-queue|
 scripts/test-ci-changed|
 scripts/test-label-pr|
 scripts/test-testflight|

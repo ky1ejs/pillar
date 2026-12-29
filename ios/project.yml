@@ -94,6 +94,8 @@ targets:
         product: PillarAuthLive
       - package: Modules
         product: MailFeature
+      - package: Modules
+        product: ComposeFeature
       # Embedded here, once, for the app and the modules in it. XcodeGen links a package product without embedding it
       # unless told to, and the app then crashes at launch with "Library not loaded: @rpath/GRDB-dynamic.framework"
       # (PILLAR-81). Tests run from Xcode found it in the build folder, so only an installed build showed it;
@@ -151,6 +153,8 @@ targets:
       - path: Modules/Tests/PillarAvatarsTests/Shared
       # The scripted syncer, the attachment cache that counts and the made-up mail, shared the same way.
       - path: Modules/Tests/MailFeatureTests/Shared
+      # The held sender, the send-as list, the raw message's reader and the kept draft's files, shared the same way.
+      - path: Modules/Tests/ComposeFeatureTests/Shared
     dependencies:
       - target: Pillar
       # The tests import the modules too, but don't link them: they use the app's copy, through

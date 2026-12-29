@@ -1,3 +1,4 @@
+import ComposeFeature
 import MailFeature
 import PillarAuth
 import PillarAvatars
@@ -44,16 +45,15 @@ struct ContactPhotosTests {
         defer { close() }
         let ada = DrawnInitials(sender: Self.ada).color, bruno = DrawnInitials(sender: Self.bruno).color
 
-        let before = try await shot(of: window) { $0.count(Self.sky) > 500 && $0.count(ada) > 500 }
-        #expect(before.count(Self.sky) > 500 && before.count(ada) > 500, "Not Bruno's photo beside Ada's initials")
+        _ = try await shot(of: window, "Bruno's photo beside Ada's initials") {
+            $0.count(Self.sky) > 500 && $0.count(ada) > 500
+        }
 
         phase.value = .background
         contacts.change(to: [Self.adaWithPhoto], notifying: false)
         try await settle()
         phase.value = .active
-        let after = try await shot(of: window) { $0.count(bruno) > 500 && $0.count(ada) == 0 }
-        #expect(after.count(bruno) > 500, "Bruno's photo stayed on screen")
-        #expect(after.count(ada) == 0, "Ada's initials stayed on screen")
+        _ = try await shot(of: window, "Bruno's initials, and Ada's gone") { $0.count(bruno) > 500 && $0.count(ada) == 0 }
     }
 
     // MARK: Sign-out
@@ -133,20 +133,18 @@ struct ContactPhotosTests {
         let initials = DrawnInitials(sender: Self.bruno).color
 
         try await contacts.waitForReads(1)
-        let waiting = try await shot(of: window) { $0.count(initials) > 500 }
-        #expect(waiting.count(initials) > 500, "No initials while the lookup is out")
+        let waiting = try await shot(of: window, "Initials while the lookup is out") { $0.count(initials) > 500 }
         #expect(waiting.count(Self.green) == 0)
         #expect(contacts.isHolding, "The lookup had answered already")
 
         contacts.answer(Self.picture)
-        let answered = try await shot(of: window) { $0.count(Self.green) > 500 }
-        #expect(answered.count(Self.green) > 500, "The photo didn't show")
+        let answered = try await shot(of: window, "The photo") { $0.count(Self.green) > 500 }
         #expect(answered.count(initials) == 0, "The initials stayed")
 
         contacts.setAccess(.denied)
         photos.checkAccess()
-        let denied = try await shot(of: window) { $0.count(initials) > 500 }
-        #expect(denied.count(initials) > 500 && denied.count(Self.green) == 0, "The photo stayed without access")
+        let denied = try await shot(of: window, "Initials without access") { $0.count(initials) > 500 }
+        #expect(denied.count(Self.green) == 0, "The photo stayed without access")
     }
 
     /// Contacts changes twice in a row, so the second look is out of date before it ends: the photo on screen stays until
@@ -159,7 +157,7 @@ struct ContactPhotosTests {
         let initials = DrawnInitials(sender: Self.bruno).color
         try await contacts.waitForReads(1)
         contacts.answer(Self.picture)
-        #expect(try await shot(of: window) { $0.count(Self.green) > 500 }.count(Self.green) > 500, "The photo didn't show")
+        _ = try await shot(of: window, "The photo") { $0.count(Self.green) > 500 }
 
         photos.drop()
         try await contacts.waitForReads(2)
@@ -174,8 +172,8 @@ struct ContactPhotosTests {
         #expect(again.count(Self.green) > 500 && again.count(initials) == 0, "The initials flashed up")
 
         contacts.answer(nil)
-        let gone = try await shot(of: window) { $0.count(initials) > 500 }
-        #expect(gone.count(initials) > 500 && gone.count(Self.green) == 0, "The photo stayed after Contacts had none")
+        let gone = try await shot(of: window, "Initials once Contacts has no photo") { $0.count(initials) > 500 }
+        #expect(gone.count(Self.green) == 0, "The photo stayed after Contacts had none")
     }
 
     /// A row that goes takes its lookup with it.
@@ -261,14 +259,19 @@ struct ContactPhotosTests {
         return try Pixels(try #require(renderer.uiImage))
     }
 
-    /// Draws `window` until `accept` takes it, or about 5 seconds pass; returns the last drawing.
-    private func shot(of window: UIWindow, until accept: (Pixels) -> Bool) async throws -> Pixels {
-        for _ in 0..<50 {
+    /// Draws `window` until `accept` takes the drawing, and returns it. Only the suite's time limit ends it otherwise, which
+    /// fails the test with `what`.
+    private func shot(of window: UIWindow, _ what: String, until accept: (Pixels) -> Bool) async throws -> Pixels {
+        while true {
             let pixels = try draw(window)
             if accept(pixels) { return pixels }
-            try await Task.sleep(for: .milliseconds(100))
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                Issue.record("Never drawn: \(what)")
+                throw error
+            }
         }
-        return try draw(window)
     }
 
     private func draw(_ window: UIWindow) throws -> Pixels {
