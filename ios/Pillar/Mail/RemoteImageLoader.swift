@@ -25,6 +25,11 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
     /// Each request's place in `slots`, held or waited for, by the task WebKit gave.
     private var places: [ObjectIdentifier: UUID] = [:]
+    /// Whether an approved image of the current load failed to arrive.
+    private var missedImage = false
+
+    /// Whether every approved image asked for so far has arrived.
+    var hasEveryImage: Bool { !missedImage && running.isEmpty && places.isEmpty }
 
     init(fetcher: any RemoteImageFetching, slots: RemoteImageFetchSlots, cache: RemoteImageCache?) {
         self.fetcher = fetcher
@@ -37,6 +42,7 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
     func begin(trackers: TrackerHosts) -> String {
         release()
         self.trackers = trackers
+        missedImage = false
         approved = [:]
         tokens = [:]
         let token = Self.newToken()
@@ -90,6 +96,7 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
                 let image = await cache.image(at: remote, generation: generation)
                 guard let self, running.removeValue(forKey: key) != nil else { return }
                 guard cache.generation == generation else {
+                    missedImage = true
                     urlSchemeTask.didFailWithError(CancellationError())
                     return
                 }
@@ -165,6 +172,7 @@ final class RemoteImageSchemeHandler: NSObject, WKURLSchemeHandler {
                         urlSchemeTask.didFinish()
                     }
                 case .failure(let error):
+                    missedImage = true
                     urlSchemeTask.didFailWithError(error)
                 }
             }
