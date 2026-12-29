@@ -543,12 +543,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         // iPhone, and a new frame stands in for a new content size, so it is measured again at a new width.
         webView.appearance = NSAppearance(named: .aqua)
         webView.underPageBackgroundColor = .white
-        webView.postsFrameChangedNotifications = true
-        frameObservation = NotificationCenter.default.addObserver(
-            forName: NSView.frameDidChangeNotification, object: webView, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.contentChanged() }
-        }
+        frameObservation = FrameObservation(of: webView) { [weak self] in self?.contentChanged() }
         #else
         // The thread's scroll view scrolls; the mail is as tall as its content and never scrolls inside.
         webView.scrollView.isScrollEnabled = false
@@ -567,7 +562,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     }
 
     #if os(macOS)
-    private var frameObservation: (any NSObjectProtocol)?
+    private var frameObservation: FrameObservation?
 
     static func openInBrowser(_ url: URL) { NSWorkspace.shared.open(url) }
     #else
@@ -836,6 +831,29 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         target?.userContentController(controller, didReceive: message)
     }
 }
+
+#if os(macOS)
+/// Watches a view's frame for its page, and stops watching when the page lets it go, as the iPhone's
+/// `NSKeyValueObservation` does. Notification center keeps a block's registration until it is removed, so dropping
+/// the token alone would leave one behind for each page.
+private final class FrameObservation {
+    private let token: any NSObjectProtocol
+
+    @MainActor
+    init(of view: NSView, onChange: @escaping @MainActor @Sendable () -> Void) {
+        view.postsFrameChangedNotifications = true
+        token = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: view, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { onChange() }
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(token)
+    }
+}
+#endif
 
 #if !os(macOS)
 /// A message's HTML body in the thread: a web view with scripts off, https images that aren't likely tracking

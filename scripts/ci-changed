@@ -56,9 +56,6 @@ targets_for() {
     # The Mac app's own files (decision 0128).
     ios/PillarMac/* | ios/PillarMacTests/* | ios/Config/PillarMac.xcconfig | scripts/test-mac)
       echo "mac" ;;
-    # The iPhone app's mail web view and its tests, which PillarMacMailTests builds for macOS too, in test-mac (PILLAR-379).
-    ios/Pillar/Mail/MailWebView.swift | ios/Pillar/Mail/MailImages.swift | ios/Pillar/Mail/RemoteImages.swift | ios/Pillar/Mail/RemoteImageLoader.swift | ios/PillarTests/Mail/MailWebViewTests.swift)
-      echo "ios mac" ;;
     # What both apps are built from and tested with: the modules, the project's spec, the build settings in ios/Config
     # (PillarMac.xcconfig includes Pillar.xcconfig), the packages' pins, the Xcode release, the scripts both test scripts
     # run, and the workflow that chooses where the macOS jobs run (decision 0050).

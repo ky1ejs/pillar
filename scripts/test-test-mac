@@ -47,12 +47,23 @@ cat >"$tmp/bin/xcodebuild" <<'EOF'
 echo "xcodebuild $*" >>"$CALLS"
 cmp -s "$REPO/ios/Package.resolved" "$REPO/ios/Pillar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" \
   || echo "without the pins" >>"$CALLS"
-configuration=Debug data=""
+configuration=Debug data="" scheme=""
 while [ $# -gt 0 ]; do
   [ "$1" != -derivedDataPath ] || data=$2
   [ "$1" != -configuration ] || configuration=$2
+  [ "$1" != -scheme ] || scheme=$2
   shift
 done
+# --mail-web's build: only the mail test bundle, in the same build folder.
+if [ "$scheme" = PillarMac-MailWeb ]; then
+  case "$MODE" in
+    mail-build-fail) echo "MailWebView.swift:1:1: error: it does not compile"; exit 65 ;;
+    mail-build-warn) echo "$REPO/ios/PillarMac/MainWindowView.swift:1:1: warning: ours" ;;
+  esac
+  rm -rf "$data/Build/Products/Debug/PillarMacMailTests.xctest"
+  [ "$MODE" = no-mail-bundle ] || mkdir -p "$data/Build/Products/Debug/PillarMacMailTests.xctest"
+  exit 0
+fi
 case "$MODE $configuration" in
   "build-fail Debug" | "release-fail Release") echo "A.swift:1:1: error: it does not compile"; exit 65 ;;
   "warn-fail Debug") echo "$REPO/ios/PillarMac/MainWindowView.swift:1:1: warning: ours"; echo "A.swift:1:1: error: no"; exit 65 ;;
@@ -69,10 +80,6 @@ echo "GRDB:" >"$app/Frameworks/GRDB.framework/GRDB"
 echo "GRDB:" >"$app/Frameworks/GRDB.framework/Versions/A/GRDB"
 [ "$MODE" != no-framework ] || rm -r "$app/Frameworks/GRDB.framework"
 [ "$configuration" != Debug ] || mkdir -p "$app/PlugIns/PillarMacTests.xctest"
-if [ "$configuration" = Debug ]; then
-  rm -rf "$data/Build/Products/Debug/PillarMacMailTests.xctest"
-  [ "$MODE" = no-mail-bundle ] || mkdir -p "$data/Build/Products/Debug/PillarMacMailTests.xctest"
-fi
 cp "$FAKE_APP" "$app/MacOS/Pillar"
 EOF
 # Xcode's runner for a test bundle with no host app, which runs PillarMacMailTests.
@@ -175,26 +182,26 @@ run() {
   "$repo/scripts/test-mac" "$@" >"$tmp/out" 2>&1 || status=$?
   none_left
 }
-# fails MODE STATUS TEXT: a run in this mode exits STATUS, says TEXT and doesn't say it passed.
+# fails MODE STATUS TEXT [ARG...]: a run in this mode, with these arguments, exits STATUS, says TEXT and doesn't say it
+# passed.
 fails() {
-  run "$1"
+  run "$1" "${@:4}"
   [ "$status" = "$2" ] || fail "$1: exited $status, not $2: $(cat "$tmp/out")"
   grep -qF -- "$3" "$tmp/out" || fail "$1: it didn't say \"$3\": $(cat "$tmp/out")"
   ! grep -qx 'test-mac: passed' "$tmp/out" || fail "$1: it said it passed"
 }
-steps() { sed -E 's/^xcodebuild ([a-z-]+) .*/\1/' "$CALLS" | tr '\n' ' '; }
+steps() { sed -E -e 's/^xcodebuild build-for-testing .*-scheme PillarMac-MailWeb .*/mail-build/' \
+  -e 's/^xcodebuild ([a-z-]+) .*/\1/' "$CALLS" | tr '\n' ' '; }
 
 # --- a run that passes ---------------------------------------------------------------------------------------------
 
 run pass
 [ "$status" = 0 ] || fail "a passing run exited $status: $(cat "$tmp/out")"
 grep -qx 'test-mac: passed' "$tmp/out" || fail "a passing run didn't say so: $(cat "$tmp/out")"
-[ "$(steps)" = "generate modules build-for-testing tests mail build launch " ] || fail "a passing run's steps were: $(steps)"
-pass "it generates, tests the modules, builds, tests in the app, runs the mail tests, builds Release and launches it, and stops the app by its process ID"
-! grep -q 'no mail test bundle' "$CALLS" || fail "xctest wasn't given PillarMacMailTests.xctest: $(cat "$CALLS")"
-grep -qF '✔ Test aMailTest() passed' "$tmp/out" || fail "the mail tests' output wasn't shown: $(cat "$tmp/out")"
-grep -qE "^Test Suite |Executed 0 tests" "$tmp/out" && fail "XCTest's own lines were shown: $(cat "$tmp/out")"
-pass "xctest runs PillarMacMailTests from the build folder, and its output is shown without XCTest's own lines"
+[ "$(steps)" = "generate modules build-for-testing tests build launch " ] || fail "a passing run's steps were: $(steps)"
+pass "it generates, tests the modules, builds, tests in the app, builds Release and launches it, and stops the app by its process ID"
+grep -q 'PillarMac-MailWeb' "$CALLS" && fail "a run with no option built the mail tests: $(cat "$CALLS")"
+pass "with no option it neither builds nor runs PillarMacMailTests, as CI runs it"
 [ "$(grep -c '^xcodebuild .* -scheme PillarMac .*-onlyUsePackageVersionsFromResolvedFile .*PILLAR_MAC_BUNDLE_ID=dev.kylejs.pillar.test-mac ' "$CALLS")" = 2 ] \
   || fail "a build wasn't of the Mac scheme, from the pins, under the tests' bundle ID: $(cat "$CALLS")"
 [ "$(grep -c -- '-configuration Release' "$CALLS")" = 1 ] || fail "it didn't build Release once: $(cat "$CALLS")"
@@ -206,10 +213,30 @@ grep -qE 'started|OSLOG|second line of the log' "$tmp/out" && fail "the system's
 [ "$(ls "$build/mac-captures")" = a-view.png ] || fail "the captures' folder holds: $(ls "$build/mac-captures")"
 pass "the tests' output is shown without the system's log, and each captured view is saved as a PNG"
 
+run pass --mail-web
+[ "$status" = 0 ] || fail "a passing run with --mail-web exited $status: $(cat "$tmp/out")"
+grep -qx 'test-mac: passed' "$tmp/out" || fail "a passing run with --mail-web didn't say so: $(cat "$tmp/out")"
+[ "$(steps)" = "generate modules build-for-testing tests mail-build mail build launch " ] \
+  || fail "a passing run's steps with --mail-web were: $(steps)"
+grep -q '^xcodebuild build-for-testing .*-scheme PillarMac-MailWeb .*-onlyUsePackageVersionsFromResolvedFile .*PILLAR_MAC_BUNDLE_ID=dev.kylejs.pillar.test-mac ' "$CALLS" \
+  || fail "the mail tests weren't built from their scheme, from the pins: $(cat "$CALLS")"
+! grep -q 'no mail test bundle' "$CALLS" || fail "xctest wasn't given PillarMacMailTests.xctest: $(cat "$CALLS")"
+grep -qF '✔ Test aMailTest() passed' "$tmp/out" || fail "the mail tests' output wasn't shown: $(cat "$tmp/out")"
+grep -qE "^Test Suite |Executed 0 tests" "$tmp/out" && fail "XCTest's own lines were shown: $(cat "$tmp/out")"
+pass "--mail-web builds PillarMacMailTests from its own scheme after the app's tests, runs it with xctest, and shows its output without XCTest's own lines"
+for mode in mail-fail mail-hang no-mail-bundle mail-build-fail; do
+  run "$mode"
+  [ "$status" = 0 ] || fail "$mode with no option exited $status: $(cat "$tmp/out")"
+  ! grep -qx mail "$CALLS" || fail "$mode with no option ran xctest"
+done
+pass "with no option, a mail test bundle that would fail, hang, be missing or not build changes nothing"
+
 CI_COMPILATION_CACHE="$tmp/store" run pass
 [ "$status" = 0 ] || fail "a run with a compilation cache exited $status: $(cat "$tmp/out")"
 [ "$(grep -c "COMPILATION_CACHE_CAS_PATH=$tmp/store" "$CALLS")" = 2 ] || fail "a build didn't use CI's compilation cache: $(cat "$CALLS")"
-pass "both builds use the compilation cache CI keeps"
+CI_COMPILATION_CACHE="$tmp/store" run pass --mail-web
+[ "$(grep -c "COMPILATION_CACHE_CAS_PATH=$tmp/store" "$CALLS")" = 3 ] || fail "a build with --mail-web didn't use the cache: $(cat "$CALLS")"
+pass "every build uses the compilation cache CI keeps"
 
 state="$build/Mac/DerivedData/SourcePackages/workspace-state.json"
 echo kept >"$state"
@@ -238,13 +265,15 @@ pass "an app that exits 0 without running a test fails the run"
 PILLAR_MAC_TESTS_LIMIT=1 fails tests-hang 1 "hadn't finished after 1 s"
 pass "tests that hang are stopped after the limit, though they ignore the first signal, and fail the run"
 
-fails mail-fail 1 '✘ Test aMailTest() failed'
-[ "$(steps)" = "generate modules build-for-testing tests mail " ] || fail "a failed mail test didn't stop the run: $(steps)"
-fails mail-none 1 "xctest exited, but its output doesn't say any test ran"
-fails no-mail-bundle 1 "the build made no PillarMacMailTests.xctest"
+fails mail-fail 1 '✘ Test aMailTest() failed' --mail-web
+[ "$(steps)" = "generate modules build-for-testing tests mail-build mail " ] || fail "a failed mail test didn't stop the run: $(steps)"
+fails mail-none 1 "xctest exited, but its output doesn't say any test ran" --mail-web
+fails no-mail-bundle 1 "the build made no PillarMacMailTests.xctest" --mail-web
 ! grep -qx mail "$CALLS" || fail "xctest ran with no mail test bundle"
-PILLAR_MAC_MAIL_TESTS_LIMIT=1 fails mail-hang 1 "PillarMacMailTests hadn't finished after 1 s"
-pass "a failed mail test, no mail test run, no bundle, or mail tests that hang past their own limit fail the run"
+fails mail-build-fail 1 'error: it does not compile' --mail-web
+[ "$(steps)" = "generate modules build-for-testing tests mail-build " ] || fail "a failed mail build didn't stop the run: $(steps)"
+PILLAR_MAC_MAIL_TESTS_LIMIT=1 fails mail-hang 1 "PillarMacMailTests hadn't finished after 1 s" --mail-web
+pass "with --mail-web, a failed mail test or build, no mail test run, no bundle, or mail tests that hang past their own limit fail the run"
 
 fails launch-dies 1 "didn't stay running for 1 seconds; its status was 134"
 grep -qF 'Library not loaded' "$tmp/out" || fail "what the app wrote wasn't shown: $(cat "$tmp/out")"
@@ -269,16 +298,18 @@ pass "an app built under the shipped bundle ID isn't launched, and fails the run
 # --- warnings ------------------------------------------------------------------------------------------------------
 
 fails modules-warn 1 'fix them (decision 0065)'
-[ "$(steps)" = "generate modules build-for-testing tests mail build launch " ] || fail "a module's warning stopped the run: $(steps)"
+[ "$(steps)" = "generate modules build-for-testing tests build launch " ] || fail "a module's warning stopped the run: $(steps)"
 fails tests-warn 1 'without a QoS class specified'
-[ "$(steps)" = "generate modules build-for-testing tests mail build launch " ] || fail "a runtime warning stopped the run: $(steps)"
+[ "$(steps)" = "generate modules build-for-testing tests build launch " ] || fail "a runtime warning stopped the run: $(steps)"
 pass "a module's warning, or a runtime warning in the app's tests, decision 0140's report among them, exits 1 after everything has run"
-fails mail-warn 1 'without a QoS class specified'
-[ "$(steps)" = "generate modules build-for-testing tests mail build launch " ] || fail "a mail test's runtime warning stopped the run: $(steps)"
-pass "a runtime warning in the mail tests exits 1 after everything has run"
+fails mail-warn 1 'without a QoS class specified' --mail-web
+[ "$(steps)" = "generate modules build-for-testing tests mail-build mail build launch " ] || fail "a mail test's runtime warning stopped the run: $(steps)"
+fails mail-build-warn 1 'ios/PillarMac/MainWindowView.swift:1:1: warning: ours' --mail-web
+[ "$(steps)" = "generate modules build-for-testing tests mail-build mail build launch " ] || fail "a mail build's warning stopped the run: $(steps)"
+pass "with --mail-web, a runtime warning in the mail tests or a compiler warning in their build exits 1 after everything has run"
 for mode in warn warn-release; do
   fails "$mode" 1 'ios/PillarMac/MainWindowView.swift:1:1: warning: ours'
-  [ "$(steps)" = "generate modules build-for-testing tests mail build launch " ] || fail "$mode: a compiler warning stopped the run: $(steps)"
+  [ "$(steps)" = "generate modules build-for-testing tests build launch " ] || fail "$mode: a compiler warning stopped the run: $(steps)"
   touch -t 202001010000 "$source_file"
   run pass
   [ "$status" = 0 ] || fail "a run after one with a warning exited $status: $(cat "$tmp/out")"
@@ -291,13 +322,13 @@ pass "a compiler warning in a build that fails is kept for the next run"
 
 # --- stopped part way ----------------------------------------------------------------------------------------------
 
-# interrupted MODE SIGNAL STATUS: a run stopped by SIGNAL once this mode's process has started exits STATUS. perl undoes
-# the shell's rule that a background command ignores SIGINT.
+# interrupted MODE SIGNAL STATUS LAST [ARG...]: a run with these arguments, stopped by SIGNAL once this mode's process
+# has started, exits STATUS. perl undoes the shell's rule that a background command ignores SIGINT.
 interrupted() {
   export MODE=$1
   : >"$CALLS"
   : >"$PIDS"
-  PILLAR_LAUNCH_WAIT=60 perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$repo/scripts/test-mac" >"$tmp/out" 2>&1 &
+  PILLAR_LAUNCH_WAIT=60 perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$repo/scripts/test-mac" "${@:5}" >"$tmp/out" 2>&1 &
   local pid=$! last=$4
   for _ in $(seq 200); do ! grep -qx "$last" <(steps | tr ' ' '\n') || [ ! -s "$PIDS" ] || break; sleep 0.1; done
   sleep 0.3
@@ -314,16 +345,19 @@ interrupted build-hang INT 130 build-for-testing
 grep -qx ios/PillarMac/MainWindowView.swift "$build/mac-warned-files.txt" || fail "a stopped build's warning was forgotten"
 interrupted tests-wait INT 130 tests
 interrupted tests-hang TERM 143 tests
-interrupted mail-wait INT 130 mail
-interrupted mail-hang TERM 143 mail
+interrupted mail-wait INT 130 mail --mail-web
+interrupted mail-hang TERM 143 mail --mail-web
 interrupted pass INT 130 launch
 interrupted pass TERM 143 launch
 interrupted launch-stubborn HUP 129 launch
 pass "a run stopped during the modules' tests, a build, the app's tests, the mail tests or the launch ends at once and leaves no process"
 
-run pass --bogus
-[ "$status" = 2 ] || fail "an argument exited $status, not 2"
-[ ! -s "$CALLS" ] || fail "a run with an argument did something: $(cat "$CALLS")"
-pass "an argument exits 2"
+for args in --bogus "--mail-web --mail-web" "--mail-web extra"; do
+  # shellcheck disable=SC2086
+  run pass $args
+  [ "$status" = 2 ] || fail "the arguments $args exited $status, not 2"
+  [ ! -s "$CALLS" ] || fail "a run with the arguments $args did something: $(cat "$CALLS")"
+done
+pass "any argument but one --mail-web exits 2"
 
 echo "test-test-mac: passed"

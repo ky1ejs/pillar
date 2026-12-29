@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
 # Tests the Mac app: generates the Xcode project from ios/project.yml, runs the modules' tests (scripts/test-modules),
-# builds PillarMac and runs PillarMacTests in it, runs PillarMacMailTests, then builds the Release app, launches it and
-# checks it stays running.
-# CI's test-mac job runs it; run it locally the same way. It needs a Mac with someone logged in, and no simulator, no
-# signing identity, no UI automation and no screen recording permission. Two windows show on the desktop for a moment.
+# builds PillarMac and runs PillarMacTests in it, then builds the Release app, launches it and checks it stays running.
+# With --mail-web it also builds and runs PillarMacMailTests, after PillarMacTests.
+# CI's test-mac job runs it, with no option; run it locally the same way. It needs a Mac with someone logged in, and no
+# simulator, no signing identity, no UI automation and no screen recording permission. Two windows show on the desktop
+# for a moment.
 #
-# Usage: scripts/test-mac
+# Usage: scripts/test-mac [--mail-web]
+#
+#   --mail-web  Also build PillarMacMailTests, the iPhone's mail web view tests built for macOS (its own scheme,
+#               PillarMac-MailWeb), and run them with Xcode's xctest. Off by default, and CI never passes it: nothing
+#               has left the simulator for them, so CI would pay for them twice (decision 0166). The bundle is kept,
+#               and run by hand with this option, for MailWeb's move into its module (PILLAR-272) and a move of tests
+#               off the simulator should PILLAR-D160 be reopened. The 58 tests took 81.3 s in a local run at 38f7e58
+#               and 94.1 s in CI's job 162212130747.
 #
 # Environment:
 #   PILLAR_FETCH_XCODEGEN   Set to 1 to use the pinned XcodeGen release even if xcodegen is on PATH.
 #   PILLAR_LAUNCH_WAIT      How many seconds the Release app has to stay running (default: 8).
 #   PILLAR_MAC_TESTS_LIMIT  How many seconds PillarMacTests may take before the run stops them and fails (default: 300).
-#   PILLAR_MAC_MAIL_TESTS_LIMIT  The same for PillarMacMailTests (default: 600; they took 101 s on the Mac Studio's
-#                           host and 99 s on CI's VM, and the iPhone's run of the same suites about 166 s there).
+#   PILLAR_MAC_MAIL_TESTS_LIMIT  The same for PillarMacMailTests, with --mail-web (default: 600).
 #   CI_COMPILATION_CACHE    A folder for Xcode's compilation cache, as in scripts/test-ios (decision 0141).
 #
 # Exit status: 0 when everything passes with no compiler warning in the repo's code and no runtime warning in the
@@ -29,10 +36,11 @@
 # this way, the app is the script's own child, so the script knows its process ID, and stops it by that whichever way
 # the run ends.
 #
-# PillarMacMailTests is the iPhone's mail web view tests built for macOS with the iPhone app's mail web view code, and
-# no host app (ios/project.yml says why; PILLAR-379, docs/ci-speed.md section 6). Xcode's own runner for a bundle with
-# no host, xctest, runs it, Swift Testing's tests too, with the same checkers, as the script's child. It shows a
-# borderless window for a moment for each web view.
+# PillarMacMailTests, with --mail-web only, is the iPhone's mail web view tests built for macOS with the iPhone app's
+# mail web view code, and no host app (ios/project.yml says why; PILLAR-379, docs/ci-speed.md section 6). Its own
+# scheme builds it after PillarMacTests have run, into the same build folder. Xcode's own runner for a bundle with no
+# host, xctest, runs it, Swift Testing's tests too, with the same checkers, as the script's child. It shows a borderless
+# window for a moment for each web view.
 #
 # Warnings: scripts/check-ios-warnings reads the builds' output and the tests', with Xcode's runtime checkers loaded in
 # the app. Decision 0140's one allowed report is for the modules' tests only. An incremental build doesn't repeat the
@@ -47,6 +55,7 @@ IOS="$ROOT/ios"
 BUILD="$IOS/build"
 DERIVED="$BUILD/Mac/DerivedData"
 BUILD_LOG="$BUILD/mac-build-for-testing.log"
+MAIL_BUILD_LOG="$BUILD/mac-mail-build-for-testing.log"
 TESTS_LOG="$BUILD/mac-tests.log"
 MAIL_TESTS_LOG="$BUILD/mac-mail-tests.log"
 RELEASE_LOG="$BUILD/mac-release.log"
@@ -61,7 +70,12 @@ MAIL_TESTS_LIMIT=${PILLAR_MAC_MAIL_TESTS_LIMIT:-600}
 log() { echo "test-mac: $*" >&2; }
 die() { echo "test-mac: error: $*" >&2; exit 1; }
 
-[ $# = 0 ] || { echo "usage: scripts/test-mac" >&2; exit 2; }
+MAIL_WEB=""
+case "$*" in
+  "") ;;
+  --mail-web) MAIL_WEB=1 ;;
+  *) echo "usage: scripts/test-mac [--mail-web]" >&2; exit 2 ;;
+esac
 for tool in xcodebuild xcode-select otool codesign plutil jq pgrep; do
   command -v "$tool" >/dev/null || die "$tool isn't on PATH."
 done
@@ -125,7 +139,7 @@ if ! cmp -s "$IOS/Package.resolved" "$DERIVED/pillar-pins"; then
   cp "$IOS/Package.resolved" "$DERIVED/pillar-pins"
 fi
 
-rm -rf "$BUILD_LOG" "$TESTS_LOG" "$MAIL_TESTS_LOG" "$RELEASE_LOG" "$LAUNCH_LOG" "$CAPTURES"
+rm -rf "$BUILD_LOG" "$MAIL_BUILD_LOG" "$TESTS_LOG" "$MAIL_TESTS_LOG" "$RELEASE_LOG" "$LAUNCH_LOG" "$CAPTURES"
 if [ -f "$WARNED_FILES" ]; then
   while IFS= read -r file; do
     if [ -d "$ROOT/$file" ]; then
@@ -154,13 +168,14 @@ if [ -n "${CI_COMPILATION_CACHE:-}" ]; then
   CACHE=(COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$CI_COMPILATION_CACHE" COMPILATION_CACHE_LIMIT_SIZE=3G)
 fi
 
-# build <log> <action and settings...>: one xcodebuild of the Mac scheme, with its output in the log.
+# build <log> <action and settings...>: one xcodebuild of the Mac scheme, with its output in the log. SCHEME names
+# another, for --mail-web's build.
 # ENABLE_HARDENED_RUNTIME=NO: with it an app loads only libraries signed by its own team, and an ad hoc signature names no
 # team, so the Release app would stop at launch on GRDB's framework. The build signed for TestFlight has it on.
 build() {
   local out=$1 status=0 start=$SECONDS
   shift
-  xcodebuild "$@" -project "$IOS/Pillar.xcodeproj" -scheme PillarMac \
+  xcodebuild "$@" -project "$IOS/Pillar.xcodeproj" -scheme "${SCHEME:-PillarMac}" \
     -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$DERIVED" \
     -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
     ${CACHE[@]+"${CACHE[@]}"} PILLAR_MAC_BUNDLE_ID="$BUNDLE_ID" ENABLE_HARDENED_RUNTIME=NO \
@@ -178,7 +193,7 @@ build() {
 # compile them again.
 note_warnings() { "$ROOT/scripts/check-ios-warnings" "$@" --touched "$WARNED_FILES" >/dev/null 2>&1 || true; }
 # From here on, a build that fails or is stopped leaves its warnings too.
-trap 'stop_child; note_warnings --log "$BUILD_LOG" --log "$RELEASE_LOG"' EXIT
+trap 'stop_child; note_warnings --log "$BUILD_LOG" --log "$MAIL_BUILD_LOG" --log "$RELEASE_LOG"' EXIT
 
 # Before each launch: a build that ignored PILLAR_MAC_BUNDLE_ID would run in the installed Pillar's container.
 check_bundle_id() {
@@ -256,43 +271,48 @@ fi
 grep -qE 'Test run with [1-9][0-9]* tests? .*passed' "$TESTS_LOG" \
   || die "the app exited, but its output doesn't say any test ran; it is in ios/build/mac-tests.log."
 
-# --- The mail web view's tests --------------------------------------------------------------------------------
+# --- The mail web view's tests, with --mail-web ---------------------------------------------------------------
 
 # With no host app, so with the checkers and the variables PillarMacTests runs with, but no bundle to inject: xctest
 # loads the bundle, and the build folder's GRDB, which the bundle doesn't embed.
-log "running PillarMacMailTests (the iPhone's mail web view tests, on this Mac)"
-MAIL_BUNDLE="$DERIVED/Build/Products/Debug/PillarMacMailTests.xctest"
-[ -d "$MAIL_BUNDLE" ] || die "the build made no PillarMacMailTests.xctest."
-checkers="/System/Library/Frameworks/AppKit.framework/AppKit:/usr/lib/libRPAC.dylib"
-checkers+=":$XCODE/usr/lib/libMainThreadChecker.dylib:$XCODE/usr/lib/libLogRedirect.dylib"
-start=$SECONDS
-env NO_COLOR=1 DYLD_INSERT_LIBRARIES="$checkers" \
-  DYLD_FRAMEWORK_PATH="$DERIVED/Build/Products/Debug/PackageFrameworks:$platform/Library/Frameworks" \
-  DYLD_LIBRARY_PATH="$platform/usr/lib" \
-  PERFC_ENABLE_EXTENDED_DIAGNOSTIC_FORMAT=1 PERFC_ENABLE_PROFILE_MODE=1 PERFC_SUPPRESS_SYSTEM_REPORTS=1 \
-  SQLITE_ENABLE_THREAD_ASSERTIONS=1 \
-  OS_LOG_DT_HOOK_MODE=0x101 OS_LOG_DT_HOOK_PREFIX=OSLOG OS_LOG_TRANSLATE_PRINT_MODE=0x80 \
-  "$XCODE/usr/bin/xctest" "$MAIL_BUNDLE" </dev/null >"$MAIL_TESTS_LOG" 2>&1 &
-CHILD=$!
-while running "$CHILD" && [ $((SECONDS - start)) -lt "$MAIL_TESTS_LIMIT" ]; do sleep 0.2; done
-mail_status=0
-if running "$CHILD"; then
-  stop_child
-  die "PillarMacMailTests hadn't finished after $MAIL_TESTS_LIMIT s, so they were stopped; their output is in ios/build/mac-mail-tests.log."
+if [ -n "$MAIL_WEB" ]; then
+  log "building PillarMacMailTests (--mail-web)"
+  SCHEME=PillarMac-MailWeb build "$MAIL_BUILD_LOG" build-for-testing
+  note_warnings --log "$BUILD_LOG" --log "$MAIL_BUILD_LOG"
+  log "running PillarMacMailTests (the iPhone's mail web view tests, on this Mac)"
+  MAIL_BUNDLE="$DERIVED/Build/Products/Debug/PillarMacMailTests.xctest"
+  [ -d "$MAIL_BUNDLE" ] || die "the build made no PillarMacMailTests.xctest."
+  checkers="/System/Library/Frameworks/AppKit.framework/AppKit:/usr/lib/libRPAC.dylib"
+  checkers+=":$XCODE/usr/lib/libMainThreadChecker.dylib:$XCODE/usr/lib/libLogRedirect.dylib"
+  start=$SECONDS
+  env NO_COLOR=1 DYLD_INSERT_LIBRARIES="$checkers" \
+    DYLD_FRAMEWORK_PATH="$DERIVED/Build/Products/Debug/PackageFrameworks:$platform/Library/Frameworks" \
+    DYLD_LIBRARY_PATH="$platform/usr/lib" \
+    PERFC_ENABLE_EXTENDED_DIAGNOSTIC_FORMAT=1 PERFC_ENABLE_PROFILE_MODE=1 PERFC_SUPPRESS_SYSTEM_REPORTS=1 \
+    SQLITE_ENABLE_THREAD_ASSERTIONS=1 \
+    OS_LOG_DT_HOOK_MODE=0x101 OS_LOG_DT_HOOK_PREFIX=OSLOG OS_LOG_TRANSLATE_PRINT_MODE=0x80 \
+    "$XCODE/usr/bin/xctest" "$MAIL_BUNDLE" </dev/null >"$MAIL_TESTS_LOG" 2>&1 &
+  CHILD=$!
+  while running "$CHILD" && [ $((SECONDS - start)) -lt "$MAIL_TESTS_LIMIT" ]; do sleep 0.2; done
+  mail_status=0
+  if running "$CHILD"; then
+    stop_child
+    die "PillarMacMailTests hadn't finished after $MAIL_TESTS_LIMIT s, so they were stopped; their output is in ios/build/mac-mail-tests.log."
+  fi
+  finish_child || mail_status=$?
+  # The same lines as PillarMacTests', and none of XCTest's own: the bundle has no XCTest test.
+  awk '/^OSLOG / { skip = match($0, /lines:[0-9]+/) ? substr($0, RSTART + 6, RLENGTH - 6) - 1 : 0; next }
+    skip > 0 { skip--; next }
+    /◇ / || /^$/ || /^Test Suite / || /^[[:space:]]+Executed / { next }
+    { print }' "$MAIL_TESTS_LOG"
+  log "the mail web view tests took $((SECONDS - start)) s"
+  if [ "$mail_status" -ne 0 ]; then
+    "$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --log "$MAIL_BUILD_LOG" --app-tests-log "$MAIL_TESTS_LOG" || true
+    die "PillarMacMailTests failed (see above; xctest's status was $mail_status)."
+  fi
+  grep -qE 'Test run with [1-9][0-9]* tests? .*passed' "$MAIL_TESTS_LOG" \
+    || die "xctest exited, but its output doesn't say any test ran; it is in ios/build/mac-mail-tests.log."
 fi
-finish_child || mail_status=$?
-# The same lines as PillarMacTests', and none of XCTest's own: the bundle has no XCTest test.
-awk '/^OSLOG / { skip = match($0, /lines:[0-9]+/) ? substr($0, RSTART + 6, RLENGTH - 6) - 1 : 0; next }
-  skip > 0 { skip--; next }
-  /◇ / || /^$/ || /^Test Suite / || /^[[:space:]]+Executed / { next }
-  { print }' "$MAIL_TESTS_LOG"
-log "the mail web view tests took $((SECONDS - start)) s"
-if [ "$mail_status" -ne 0 ]; then
-  "$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --app-tests-log "$MAIL_TESTS_LOG" || true
-  die "PillarMacMailTests failed (see above; xctest's status was $mail_status)."
-fi
-grep -qE 'Test run with [1-9][0-9]* tests? .*passed' "$MAIL_TESTS_LOG" \
-  || die "xctest exited, but its output doesn't say any test ran; it is in ios/build/mac-mail-tests.log."
 
 # --- Release --------------------------------------------------------------------------------------------------
 
@@ -300,7 +320,7 @@ grep -qE 'Test run with [1-9][0-9]* tests? .*passed' "$MAIL_TESTS_LOG" \
 # its bundle holds: scripts/check-ios-launch does the same for the iPhone app, and says why.
 log "building the Release configuration"
 build "$RELEASE_LOG" build -configuration Release COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf
-note_warnings --log "$BUILD_LOG" --log "$RELEASE_LOG"
+note_warnings --log "$BUILD_LOG" --log "$MAIL_BUILD_LOG" --log "$RELEASE_LOG"
 APP="$DERIVED/Build/Products/Release/Pillar.app"
 [ -d "$APP" ] || die "the build made no Pillar.app."
 check_bundle_id
@@ -349,8 +369,10 @@ log "ok: the Release app stays running for $WAIT seconds; it is stopped"
 
 # Last, once everything has run, so one run lists them all. The modules' were listed after their tests.
 warnings=0
+mail_logs=()
+[ -z "$MAIL_WEB" ] || mail_logs=(--log "$MAIL_BUILD_LOG" --app-tests-log "$MAIL_TESTS_LOG")
 "$ROOT/scripts/check-ios-warnings" --log "$BUILD_LOG" --log "$RELEASE_LOG" --app-tests-log "$TESTS_LOG" \
-  --app-tests-log "$MAIL_TESTS_LOG" --touched "$WARNED_FILES" || warnings=1
+  ${mail_logs[@]+"${mail_logs[@]}"} --touched "$WARNED_FILES" || warnings=1
 [ "$modules_status" = 0 ] || log "the modules' build or tests gave warnings too (listed after them, above)"
 [ "$warnings" = 0 ] && [ "$modules_status" = 0 ] \
   || die "the tests passed, but the builds or the tests gave warnings (listed above); fix them (decision 0065)."
