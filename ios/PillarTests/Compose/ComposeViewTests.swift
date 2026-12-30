@@ -38,15 +38,26 @@ struct ComposeViewTests {
         // Filled, then closed with the control.
         try screen.tap(ComposeView.ID.copyFields)
         try await screen.until("the tap puts the cursor in Cc") { screen.cursor == ComposeView.ID.cc }
-        // One address, then the next: one insert holding both is read twice by the field and refuses the first as a
-        // repeat, a notice that now keeps Cc open (PILLAR-297).
-        try await screen.type("cleo@example.com,")
-        try await screen.type("dev@example.com")
+        try await screen.type("cleo@example.com, dev@example.com")
         try screen.tap(ComposeView.ID.copyFields)
         try await screen.until("the control closes Cc and Bcc and reads Cc 2") {
             !screen.shows(ComposeView.ID.cc) && !screen.shows(ComposeView.ID.bcc)
                 && screen.label(of: ComposeView.ID.copyFields) == "Cc 2"
         }
+    }
+
+    /// One insert of two addresses, as text replacement, a QuickType suggestion or dictation puts in, gives Cc both
+    /// and says nothing: the field's text binding reports it twice, and the second report refused the first address as
+    /// "already in Cc" (PILLAR-297).
+    @Test func oneInsertOfTwoAddressesMakesTwoChipsAndNoNotice() async throws {
+        let screen = try await ComposeScreen.newMail()
+        defer { screen.close() }
+        try screen.tap(ComposeView.ID.copyFields)
+        try await screen.until("the tap puts the cursor in Cc") { screen.cursor == ComposeView.ID.cc }
+        try await screen.type("cleo@example.com, dev@example.com")
+        #expect(screen.model.list(.cc).entries == ["cleo@example.com", "dev@example.com"])
+        #expect(screen.model.notice == nil, "One insert was read twice")
+        #expect(screen.text(of: ComposeView.ID.cc) == screen.model.list(.cc).entry)
     }
 
     /// The Cc/Bcc control closes the rows while the cursor is in a Bcc with an entry that isn't an address: the cursor

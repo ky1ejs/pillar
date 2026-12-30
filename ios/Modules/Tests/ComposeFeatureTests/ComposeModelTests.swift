@@ -125,14 +125,16 @@ struct ComposeModelTests {
     /// notice's text names the address and the field it is in, and the field view announces it to VoiceOver when
     /// `notice` changes (`ComposeView`), which this model change is what lets it reach: the row now stays in the tree
     /// with the cursor gone. A unit test is enough: the view only shows `isShown(_:)` rows and posts `notice`.
-    @Test(arguments: [ComposeModel.Field.cc, .bcc])
-    func aDuplicateCommittedByMovingFocusKeepsItsRowForTheNotice(_ field: ComposeModel.Field) throws {
+    @Test(arguments: [ComposeModel.Field.cc, .bcc], [ComposeModel.Field.subject, .body])
+    func aDuplicateCommittedByMovingFocusKeepsItsRowForTheNotice(
+        _ field: ComposeModel.Field, _ next: ComposeModel.Field
+    ) throws {
         let model = try model()
         model.setEntry(.to, "maya@example.com,")
         model.toggleCopyFields()
         model.focusMoved(to: field)
         model.setEntry(field, "Maya@Example.com")
-        model.focusMoved(to: .subject)
+        model.focusMoved(to: next)
 
         #expect(model.notice == .init(field: field, text: "Maya@Example.com is already in To"))
         #expect(!model.showsCopyFields)
@@ -142,6 +144,43 @@ struct ComposeModelTests {
         model.setEntry(.to, "m")
         #expect(model.notice == nil)
         #expect(!model.isShown(field))
+    }
+
+    /// PILLAR-297: the Cc/Bcc control closes Cc and Bcc while a refused duplicate's notice is up in one, whether the
+    /// notice came before the tap or from the entry the tap commits as the sheet moves the cursor to To. A close always
+    /// closes, every time.
+    @Test(arguments: [ComposeModel.Field.cc, .bcc], ["maya@example.com,", "maya@example.com"])
+    func theControlClosesARowWithANoticeUp(_ field: ComposeModel.Field, _ typed: String) throws {
+        let model = try model()
+        model.setEntry(.to, "maya@example.com,")
+        for _ in 0..<2 {
+            model.toggleCopyFields()
+            model.focusMoved(to: field)
+            model.setEntry(field, typed)
+            model.toggleCopyFields()
+            // As the sheet does (`copyFieldsControl`): the cursor goes to To unless the row stays without it.
+            #expect(!model.staysWithoutCursor(field), "The notice kept the row against the control")
+            model.focusMoved(to: .to)
+            #expect(model.notice == .init(field: field, text: "maya@example.com is already in To"))
+            #expect(!model.showsCopyFields)
+            #expect(!model.isShown(field), "The closed row stayed for its notice")
+            model.focusMoved(to: .subject)
+            #expect(!model.isShown(field))
+        }
+    }
+
+    /// PILLAR-297: the same text reported twice, with nothing changed between, as the field's binding reports one insert
+    /// of several addresses, is read once: no address is refused as a repeat of itself. Typed again after a change, it
+    /// is read again.
+    @Test func oneInsertReportedTwiceIsReadOnce() throws {
+        let model = try model()
+        model.setEntry(.cc, "cleo@example.com, dev@example.com")
+        model.setEntry(.cc, "cleo@example.com, dev@example.com")
+        #expect(model.list(.cc).entries == ["cleo@example.com", "dev@example.com"])
+        #expect(model.notice == nil)
+
+        model.setEntry(.cc, "cleo@example.com,")
+        #expect(model.notice == .init(field: .cc, text: "cleo@example.com is already in Cc"))
     }
 
     /// PILLAR-297, criterion 2: an invalid chip with spaces or commas, as pasted, comes back whole from the kept draft,
@@ -165,15 +204,54 @@ struct ComposeModelTests {
         #expect(!reopened.canSend)
     }
 
-    /// PILLAR-297: a draft written before chips (PILLAR-208) reads as it did: every white space a separator, and a
-    /// `Name <address>` two chips, since no chip of a kept draft holds a name.
-    @Test func anOldDraftStillOpensAsItDid() throws {
-        var old = Draft(id: UUID())
-        old.to = "maya@example.com bruno@example.com;ada@example.com"
-        old.cc = "Bob <bob@example.com>, oops"
+    /// PILLAR-297, criterion 2: chips made by typing, a character at a time, come back from the kept draft as they
+    /// were, however their text would read as a list: none merges, splits or turns valid, and Send stays as it was.
+    @Test(arguments: [
+        ("<bob@example.com>", ["<bob@example.com>"]),
+        ("Bob <bob@example.com>", ["Bob", "<bob@example.com>"]),
+        ("\"Maya Chen\" <maya@example.com>", ["\"Maya", "Chen\"", "<maya@example.com>"]),
+        ("\"Maya <x@example.com>", ["\"Maya", "<x@example.com>"]),
+        ("Bob <not an address>, ada@example.com", ["Bob", "<not", "an", "address>", "ada@example.com"]),
+    ])
+    func typedChipsReopenAsTheyWereKept(_ typed: String, _ chips: [String]) throws {
+        let drafts = DraftStore.temporary()
+        let first = try model(drafts: drafts)
+        first.subject = "Hi"
+        first.setEntry(.to, "dev@example.com,")
+        for character in typed { first.setEntry(.to, first.list(.to).entry + String(character)) }
+        first.focusMoved(to: .subject)
+        let kept = ["dev@example.com"] + chips
+        #expect(first.list(.to).chips.map(\.text) == kept)
+        #expect(!first.canSend)
+
+        let draft = try #require(drafts.load())
+        #expect(draft.toChips == kept)
+        let reopened = try model(draft: draft)
+        #expect(reopened.list(.to).chips.map(\.text) == kept)
+        #expect(reopened.list(.to).entry.isEmpty)
+        #expect(!reopened.canSend, "A chip that wasn't an address reopened as one")
+    }
+
+    /// PILLAR-297: a draft with no chips kept beside its text, as one written before then, reads its text as main
+    /// did: every white space and comma a separator, each entry a chip, the entry being typed too. So does a draft
+    /// whose chips aren't its text split, as one a reader that didn't know the chips changed would leave.
+    @Test func aDraftWithoutKeptChipsOpensAsItDid() throws {
+        let json = #"""
+            {"id": "6F1C2A4E-2B7A-4E39-9F2B-2D4C3E5A6B7C", "to": "maya@example.com bruno@example.com;ada@example.com",
+             "cc": "Bob <not an address>, \"Bob Smith\"", "bcc": "<bob@example.com>, Bob <bob@example.com>",
+             "subject": "", "body": "", "unconfirmed": false}
+            """#
+        let old = try JSONDecoder().decode(Draft.self, from: Data(json.utf8))
+        #expect(old.toChips == nil && old.ccChips == nil && old.bccChips == nil)
         let model = try model(draft: old)
         #expect(model.list(.to).chips.map(\.text) == ["maya@example.com", "bruno@example.com", "ada@example.com"])
-        #expect(model.list(.cc).chips.map(\.text) == ["Bob", "<bob@example.com>", "oops"])
+        #expect(model.list(.cc).chips.map(\.text) == ["Bob", "<not", "an", "address>", "\"Bob", "Smith\""])
+        #expect(model.list(.bcc).chips.map(\.text) == ["<bob@example.com>", "Bob", "<bob@example.com>"])
+        #expect(!model.canSend)
+
+        var stale = Draft(id: UUID(), to: "ada@example.com, Bob <nope>", toChips: ["ada@example.com"])
+        stale.subject = "Hi"
+        #expect(try self.model(draft: stale).list(.to).chips.map(\.text) == ["ada@example.com", "Bob", "<nope>"])
     }
 
     /// An address typed as Cc's entry and never committed is checked for duplicates when Send is tapped: the mail
@@ -388,7 +466,8 @@ struct ComposeModelTests {
         model.from = "sam.alias@example.com"
         model.body = "Hello"
         #expect(drafts.load() == Draft(
-            id: model.id, from: "sam.alias@example.com", to: "ada@example.com", body: "Hello"))
+            id: model.id, from: "sam.alias@example.com", to: "ada@example.com", body: "Hello",
+            toChips: ["ada@example.com"], ccChips: [], bccChips: []))
         model.to = ""
         model.body = " \n"
         #expect(drafts.load() == nil, "A mail emptied again is still kept")

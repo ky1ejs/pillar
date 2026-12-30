@@ -166,11 +166,11 @@ public final class ComposeModel: Identifiable {
         isKeptDraft = kept != nil
         threading = draft.threading
         from = draft.from
-        // Every entry a draft holds is a chip, the invalid ones too: one written before chips (PILLAR-208) holds
-        // the same text a draft holds now.
-        toList = RecipientList(draftText: draft.to)
-        ccList = RecipientList(draftText: draft.cc)
-        bccList = RecipientList(draftText: draft.bcc)
+        // Every entry a draft holds is a chip, the invalid ones too: as kept one by one (PILLAR-297), or else read
+        // from the text, as a draft written before then, a reply and a `mailto:` link's mail are.
+        toList = RecipientList(kept: draft.toChips, text: draft.to)
+        ccList = RecipientList(kept: draft.ccChips, text: draft.cc)
+        bccList = RecipientList(kept: draft.bccChips, text: draft.bcc)
         subject = draft.subject
         body = draft.body
         attachments = draft.attachments
@@ -313,15 +313,6 @@ public final class ComposeModel: Identifiable {
         let name: String?
     }
 
-    /// The chips a kept draft's recipient text holds, in order. The text is its chips joined by a comma, so a chip
-    /// that was pasted with spaces or a comma, such as `Bob <not an address>`, is read as a pasted list is, which keeps
-    /// it whole. A draft written before chips (PILLAR-208) read every white space as a separator, and still does
-    /// where reading it as a pasted list would give an address a name, as `Bob <bob@example.com>`: no chip holds one.
-    nonisolated static func draftEntries(_ text: String) -> [String] {
-        let pasted = pastedRecipients(text)
-        return pasted.contains { $0.name != nil } ? entries(text) : pasted.map(\.text)
-    }
-
     /// The entries of a pasted list, in order. They are separated by commas, semicolons, white space and line breaks,
     /// except inside double quotes and angle brackets. An entry is a plain address, `Name <address>` or
     /// `"Name" <address>`, where the name may hold commas, spaces and other words; the name is kept apart from the
@@ -413,6 +404,9 @@ public final class ComposeModel: Identifiable {
     /// Whether the Cc and Bcc rows are open, from the Cc/Bcc control. Not kept in the draft: a draft, reply or forward
     /// always opens with them closed, and the control says what they hold (`copyIndicator`).
     public private(set) var showsCopyFields = false
+    /// Whether the Cc/Bcc control's last tap closed the rows. Then they stay closed, a notice in them too: only rows
+    /// the cursor leaves stay up for their notice (`staysWithoutCursor(_:)`).
+    private var closedByControl = false
 
     /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
     private(set) var focused: Field?
@@ -434,9 +428,19 @@ public final class ComposeModel: Identifiable {
         switch field {
         case .to, .body: true
         case .subject: showsSubjectWithoutCursor
-        case .cc: showsCopyFields || notice?.field == .cc || !invalidRecipients(.cc).isEmpty || (!isEditable && !ccList.entries.isEmpty)
-        case .bcc: showsCopyFields || notice?.field == .bcc || !invalidRecipients(.bcc).isEmpty || (!isEditable && !bccList.entries.isEmpty)
+        case .cc:
+            showsCopyFields || holdsForNotice(.cc) || !invalidRecipients(.cc).isEmpty
+                || (!isEditable && !ccList.entries.isEmpty)
+        case .bcc:
+            showsCopyFields || holdsForNotice(.bcc) || !invalidRecipients(.bcc).isEmpty
+                || (!isEditable && !bccList.entries.isEmpty)
         }
+    }
+
+    /// Whether Cc or Bcc stays up for the refused duplicate's notice in it, as when the cursor left it for the subject
+    /// or the message. Never once the Cc/Bcc control closed the rows: a close always closes.
+    private func holdsForNotice(_ field: Field) -> Bool {
+        notice?.field == field && !closedByControl
     }
 
     // MARK: The To summary and a reply's subject
@@ -513,6 +517,7 @@ public final class ComposeModel: Identifiable {
     /// The Cc/Bcc control's tap: opens the Cc and Bcc rows, or closes them.
     public func toggleCopyFields() {
         showsCopyFields.toggle()
+        closedByControl = !showsCopyFields
     }
 
     /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
@@ -639,6 +644,10 @@ public final class ComposeModel: Identifiable {
 
     public private(set) var notice: RecipientNotice?
 
+    /// The last text typed into a recipient field (`setEntry(_:_:pasted:)`), and the list it left, so the same report
+    /// again, with nothing changed since, reads as the one it repeats.
+    @ObservationIgnored private var lastTyped: (field: Field, text: String, left: RecipientList)?
+
     /// A tap on "Suggest from Contacts": shows the system prompt, and, once allowed fully or for a limited set,
     /// looks the entry up again with contacts. Denied, the row goes and nothing else changes.
     public func askForContacts() async {
@@ -672,9 +681,13 @@ public final class ComposeModel: Identifiable {
     /// already has, in any field, is refused in either case, and `notice` says where it is.
     public func setEntry(_ field: Field, _ text: String, pasted: Bool = false) {
         guard text != list(field).entry else { return }
+        // The field's text binding reports one insert of several entries twice: the text view still holds the whole
+        // insert after the first report made chips of it. Read again, it refused its own chips as repeats (PILLAR-297).
+        if !pasted, let last = lastTyped, last.field == field, last.text == text, last.left == list(field) { return }
         selectedChip = nil
         guard pasted else {
             updateList(field) { list, placement in list.type(text, placement: placement) }
+            lastTyped = (field, text, list(field))
             return
         }
         let people = Self.pastedRecipients(text)
@@ -1209,7 +1222,7 @@ public final class ComposeModel: Identifiable {
     private var currentDraft: Draft {
         Draft(id: id, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
               unconfirmed: status == .sending || status == .unconfirmed, kind: kind, threading: threading,
-              attachments: attachments)
+              attachments: attachments, toChips: toList.entries, ccChips: ccList.entries, bccChips: bccList.entries)
     }
 
     /// The bytes of every attachment, in order, for the send. A forward's original attachment is fetched through
@@ -1307,9 +1320,15 @@ public struct RecipientList: Equatable, Sendable {
         type(text)
     }
 
-    /// A kept draft's field, every entry a chip (`ComposeModel.draftEntries(_:)`), the invalid ones too.
-    init(draftText: String) {
-        for entry in ComposeModel.draftEntries(draftText) { insertChip(entry) }
+    /// A draft's field, every entry a chip, the invalid ones too, with no duplicate check: `kept`, the chips as the
+    /// draft kept them one by one, when they are `text` split, and otherwise `text` read as the field would show it.
+    init(kept: [String]?, text: String) {
+        if let kept, kept.joined(separator: ", ") == text {
+            for chip in kept where !chip.isEmpty { insertChip(chip) }
+        } else {
+            type(text)
+            commit()
+        }
     }
 
     /// Every chip's text, with the entry at its place if it has any: what the mail is sent to.
