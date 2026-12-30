@@ -170,6 +170,8 @@ struct MailModelTests {
 
     @Test func syncErrorsReadAsWhatToDo() {
         let offline = MailModel.message(for: URLError(.notConnectedToInternet))
+        // These tests run on the Mac. The iPhone app's have the iPhone's words.
+        #expect(offline == "Gmail can't be reached. Mail on this Mac can still be read.")
         #expect(MailModel.message(for: AccessTokenError.refreshUnavailable) == offline)
         #expect(MailModel.message(for: GmailError.needsSignIn).contains("Sign in"))
         #expect(MailModel.message(for: GmailError.http(status: 500)).contains("500"))
