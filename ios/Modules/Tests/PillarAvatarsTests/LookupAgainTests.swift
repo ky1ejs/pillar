@@ -138,6 +138,12 @@ struct LookupAgainTests {
             }
         }
 
+        /// Puts `icon` where an earlier version kept that of `host`.
+        func keep(_ icon: Data, of host: String = "shop.example") async throws {
+            let file = try #require(URL(string: "https://\(host)"))
+            try await icons.cache.store(icon, mimeType: "image/png", at: file, generation: icons.cache.generation)
+        }
+
         func remove() { try? FileManager.default.removeItem(at: folder) }
     }
 
@@ -739,6 +745,145 @@ struct LookupAgainTests {
         defer { fixture.remove() }
         try await fixture.sync(days: 60)
         #expect(fixture.asked.isEmpty)
+    }
+
+    // MARK: A larger icon, once with the update (decision 0179)
+
+    private nonisolated static let small = "https://shop.example/i.png?height=32&width=32"
+    private nonisolated static let large = "https://shop.example/i.png?height=180&width=180"
+
+    /// The store of a company whose icon came from its home page, with that icon kept at `side` pixels.
+    private func fixtureWithIconFromAPage(side: Int) async throws -> Fixture {
+        let store = try await storeFromMain("""
+            INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('shop.example', AGO, 0);
+            INSERT INTO iconHost (host, askedAt, result) VALUES ('shop.example', AGO, 'icon');
+            INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', AGO, 'icon');
+            INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', AGO, 1);
+            """, newest: Schema.logosReadAgain)
+        let fixture = try Fixture(store: store)
+        try await fixture.keep(TestIcon.png(side, side))
+        fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
+        return fixture
+    }
+
+    private func side(_ fixture: Fixture, _ domain: String = "news.shop.example") async -> Int? {
+        await fixture.icons.icon(for: domain)?.width
+    }
+
+    /// The next lookup, whether a sync or an open leads to it, asks for the page and the larger icon and for nothing else. The
+    /// small one shows until then, and every domain of the company shows the new one after. Nothing is asked again.
+    @Test(arguments: [true, false])
+    func aStoreFromMainHasASmallIconFromAPageLookedForOnce(isOpened: Bool) async throws {
+        let fixture = try await fixtureWithIconFromAPage(side: 32)
+        defer { fixture.remove() }
+        let kept = try fixture.kept
+        fixture.answer(Self.large) { .image(TestIcon.png(270, 270)) }
+        for domain in ["news.shop.example", "shop.example"] { #expect(await side(fixture, domain) == 32) }
+        let version = fixture.icons.version
+        if isOpened { try await fixture.open() } else { try await fixture.sync() }
+        #expect(fixture.asked == [Self.page, Self.large])
+        #expect(fixture.icons.version > version, "The avatars on screen aren't told")
+        for domain in ["news.shop.example", "shop.example"] { #expect(await side(fixture, domain) == 120) }
+        #expect(try fixture.kept == kept)
+        fixture.forget()
+        try await fixture.sync(days: 60, openingEvery: 7)
+        #expect(fixture.asked.isEmpty)
+        #expect(await side(fixture) == 120, "It isn't kept")
+    }
+
+    /// Whatever else comes of the lookup, the icon stays and it was the only one.
+    @Test(arguments: ["as large", "smaller", "wide", "none", "the icon fails", "the page fails", "no page", "the host is gone"])
+    func aSmallIconStaysUnlessALargerOneComes(outcome: String) async throws {
+        let fixture = try await fixtureWithIconFromAPage(side: 64)
+        defer { fixture.remove() }
+        let kept = try fixture.kept
+        var asked = [Self.page, Self.large]
+        switch outcome {
+        case "as large": fixture.answer(Self.large) { .image(TestIcon.png(64, 64)) }
+        case "smaller": fixture.answer(Self.large) { .image(TestIcon.png(48, 48)) }
+        // Its longer side is longer, and it has fewer pixels.
+        case "wide": fixture.answer(Self.large) { .image(TestIcon.png(120, 32)) }
+        case "none": asked.append(Self.small)
+        case "the icon fails":
+            fixture.fail([Self.large, Self.small])
+            asked.append(Self.small)
+        default:
+            asked = [Self.page]
+            if outcome == "no page" { fixture.answer(Self.page) { .missing } } else {
+                fixture.fail([Self.page], outcome == "the page fails" ? .timedOut : .cannotFindHost)
+            }
+        }
+        try await fixture.sync(days: 60, openingEvery: 7)
+        #expect(fixture.asked == asked)
+        #expect(await side(fixture) == 64)
+        #expect(try fixture.kept == kept)
+    }
+
+    /// A lookup that ends as the phone loses its connection isn't the one it has, but there are three at most.
+    @Test func aLookupForALargerIconThatIsCutShortIsMadeAgain() async throws {
+        let fixture = try await fixtureWithIconFromAPage(side: 32)
+        defer { fixture.remove() }
+        fixture.isOnline.withLock { $0 = false }
+        try await fixture.sync(days: 2)
+        #expect(fixture.asked.isEmpty)
+        fixture.isOnline.withLock { $0 = true }
+        fixture.fail([Self.large], .notConnectedToInternet)
+        try await fixture.sync(days: 10)
+        #expect(fixture.asked == [Self.page, Self.large, Self.page, Self.large, Self.page, Self.large])
+        #expect(await side(fixture) == 32)
+    }
+
+    /// No other company with a picture is asked: one whose icon came from a usual path or is as large as the avatar needs, one
+    /// that shows a logo, one whose file is gone, and a host below the main domain.
+    @Test(arguments: ["from a path", "large", "with a logo", "no file", "below"])
+    func noOtherPictureIsLookedForAgain(kind: String) async throws {
+        let host = kind == "below" ? "news.shop.example" : "shop.example"
+        var rows = """
+            INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('shop.example', AGO, \(kind == "with a logo" ? 1 : 0));
+            INSERT INTO iconHost (host, askedAt, result) VALUES ('\(host)', AGO, 'icon');
+            INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', AGO, 1);
+            """
+        if kind == "below" {
+            rows += """
+                INSERT INTO iconHost (host, askedAt, result) VALUES ('shop.example', AGO, 'noIcon');
+                INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', AGO, 'noIcon');
+                """
+        } else if kind != "from a path" {
+            rows += "INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', AGO, 'icon');"
+        }
+        let fixture = try Fixture(store: try await storeFromMain(rows, newest: Schema.logosReadAgain))
+        defer { fixture.remove() }
+        if kind != "no file" { try await fixture.keep(TestIcon.png(kind == "large" ? 120 : 32, kind == "large" ? 120 : 32), of: host) }
+        try await fixture.sync(days: 20, openingEvery: 7)
+        #expect(fixture.asked.isEmpty)
+    }
+
+    /// An icon that this version keeps is as large as the site gives, so there is nothing to look for again.
+    @Test func aSmallIconThatThisVersionKeepsIsNotLookedForAgain() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.answer(Self.icon) { .image(TestIcon.png(32, 32)) }
+        try await fixture.sync(days: 60, openingEvery: 7)
+        #expect(fixture.asked == Self.all)
+    }
+
+    /// Mail opened while a sync's lookup is under way makes no second one.
+    @Test func anOpenMeanwhileMakesNoSecondLookupForALargerIcon() async throws {
+        let fixture = try await fixtureWithIconFromAPage(side: 32)
+        defer { fixture.remove() }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        fixture.answer(Self.large) {
+            for await _ in gate { break }
+            return .image(TestIcon.png(180, 180))
+        }
+        fixture.icons.inboxChanged()
+        try await wait("the request") { fixture.asked == [Self.page, Self.large] }
+        try fixture.startWalk(from: "news.shop.example")
+        try await wait("the walk to end") { (try? fixture.icons.lookupsUnderWay().count) == 1 }
+        release.finish()
+        try await fixture.end()
+        #expect(fixture.asked == [Self.page, Self.large])
+        #expect(await side(fixture) == 120)
     }
 
     // MARK: A body cut short

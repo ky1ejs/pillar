@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import ImageIO
 import PillarSync
 import Synchronization
 
@@ -28,7 +29,8 @@ public struct FakeDomainIconTransport: RemoteImageTransport {
         guard isReachable else { throw URLError(.notConnectedToInternet) }
         let isPage = url.absoluteString == Self.pageURL
         let file = isPage ? Data(Self.page.utf8)
-            : ["/apple-touch-icon.png", "/files/book.jpg"].contains(url.path()) ? FakeDomainIcons.files[host]
+            : url.path() == "/files/book.jpg" ? FakeDomainIcons.files[host].flatMap { Self.scaled($0, asIn: url) }
+            : url.path() == "/apple-touch-icon.png" ? FakeDomainIcons.files[host]
             : FakeCompanyLogos.files[url.absoluteString].map { Data($0.utf8) }
         guard let response = HTTPURLResponse(
             url: url, statusCode: file == nil ? 404 : 200, httpVersion: "HTTP/1.1",
@@ -40,12 +42,23 @@ public struct FakeDomainIconTransport: RemoteImageTransport {
         })
     }
 
-    /// The home page of a company with no file at either usual path. It says that its JPEG is a PNG, as a shop's page was
-    /// seen to (decision 0161).
+    /// `file` as a shop's image server gives it: at most as wide as the address says.
+    private static func scaled(_ file: Data, asIn url: URL) -> Data? {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        guard let width = query?.first(where: { $0.name == "width" })?.value.flatMap(Int.init), width < 180 else { return file }
+        return CGImageSourceCreateWithData(file as CFData, nil).flatMap {
+            CGImageSourceCreateThumbnailAtIndex($0, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: width,
+            ] as CFDictionary)
+        }.flatMap(DomainIconImage.png(of:))
+    }
+
+    /// The home page of a company with no file at either usual path. It says that its JPEG is a PNG, and names it at 32
+    /// pixels, as shops' pages were seen to (decisions 0161 and 0179).
     private static let pageURL = "https://quillfeather.example/"
     private static let page = """
         <!DOCTYPE html><html><head><title>Quillfeather Books</title>
-        <link rel="icon" type="image/png" href="//images.quillfeather.example/files/book.jpg?width=180"></head></html>
+        <link rel="icon" type="image/png" href="//images.quillfeather.example/files/book.jpg?crop=center&amp;height=32&amp;v=7&amp;width=32"></head></html>
         """
 }
 
@@ -72,17 +85,19 @@ public struct FakeCompanyLogos: CompanyLogoRecords {
         return Self.urls[mainDomain].flatMap { URL(string: $0) }
     }
 
-    /// Two waves under a sun, on a square of its own colour.
+    /// Two waves under a sun, on a tile with cut corners that is inset from the drawing's edge and has a small mark beside it
+    /// (decision 0179).
     private static let tidewell = """
         <?xml version="1.0" encoding="UTF-8"?>
         <svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
           <title>Tidewell Kettles</title>
-          <rect width="96" height="96" fill="#123c69"/>
-          <path fill="#ffcf56" d="M48 18c8.3 0 15 6.7 15 15c0 8.3-6.7 15-15 15c-8.3 0-15-6.7-15-15c0-8.3 6.7-15 15-15z"/>
+          <path fill="#123c69" d="M17 9h62a8 8 0 0 1 8 8v62a8 8 0 0 1-8 8h-62a8 8 0 0 1-8-8v-62a8 8 0 0 1 8-8z"/>
+          <path fill="#ffcf56" d="M48 20c6.6 0 12 5.4 12 12c0 6.6-5.4 12-12 12c-6.6 0-12-5.4-12-12c0-6.6 5.4-12 12-12z"/>
           <g fill="#fff">
-            <path d="M0 60q12-9 24 0q12 9 24 0q12-9 24 0q12 9 24 0v8q-12 9-24 0q-12-9-24 0q-12 9-24 0q-12-9-24 0z"/>
-            <path d="M0 78q12-9 24 0q12 9 24 0q12-9 24 0q12 9 24 0v18h-96z"/>
+            <path d="M20 54q7-6 14 0q7 6 14 0q7-6 14 0q7 6 14 0v6q-7 6-14 0q-7-6-14 0q-7 6-14 0q-7-6-14 0z"/>
+            <path d="M20 68q7-6 14 0q7 6 14 0q7-6 14 0q7 6 14 0v6q-7 6-14 0q-7-6-14 0q-7 6-14 0q-7-6-14 0z"/>
           </g>
+          <path fill="#1c1c1c" d="M89 80h6v2h-2v5h-2v-5h-2z"/>
         </svg>
         """
 

@@ -57,6 +57,7 @@ enum Schema {
     static let homePages = "company pictures: what each main domain's home page gave"
     static let lookupsAgain = "company pictures: a main domain without one is looked up again"
     static let logosReadAgain = "company pictures: the logos an earlier reader refused are asked for again"
+    static let largerIcons = "company pictures: an icon that a home page named is looked for at a larger size, once"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -523,6 +524,19 @@ enum Schema {
         }
 
         migrator.registerMigration(logosReadAgain, migrate: askAgainForLogos)
+
+        migrator.registerMigration(largerIcons) { db in
+            // How many lookups may still look for a larger icon than the one kept (decision 0179). Only the icons that home
+            // pages gave before this get any: their addresses could set a size too small for the avatar. The first lookup that
+            // isn't cut short sets this to 0. Whether the icon is small is in its file, which this can't read.
+            try db.alter(table: Table.homePage) { t in
+                t.add(column: "largerIconTries", .integer).notNull().defaults(to: 0)
+            }
+            try db.execute(sql: """
+                UPDATE homePage SET largerIconTries = 3
+                WHERE result = 'icon' AND domain IN (SELECT host FROM iconHost WHERE result = 'icon')
+                """)
+        }
 
         return migrator
     }
