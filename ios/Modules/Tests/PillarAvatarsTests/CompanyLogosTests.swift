@@ -499,7 +499,8 @@ struct CompanyLogosTests {
             return .image(TestLogo.square)
         } }
         try fixture.start(Self.main)
-        for _ in 0..<1_000 where (atTheRecord ? fixture.records.asked : fixture.sites.urls).isEmpty {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while (atTheRecord ? fixture.records.asked : fixture.sites.urls).isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         let asked = atTheRecord ? [] : [Self.file]

@@ -3,6 +3,7 @@ import ComposeFeature
 import MailFeature
 import PillarAuth
 import PillarAuthLive
+import PillarRoot
 #if DEBUG
 import PillarSync
 #endif
@@ -35,23 +36,9 @@ struct PillarApp: App {
         LaunchClock.appStarted()
         let arguments = ProcessInfo.processInfo.arguments
         let environment = ProcessInfo.processInfo.environment
-        // Sign-out erases the store. The hook runs only after launch, by when the mail model is set.
-        let signOut = SignOutRelay()
-        let makeAuth = { (arguments: [String]) in
-            AppEnvironment.makeAuth(
-                arguments: arguments,
-                info: Bundle.main.infoDictionary ?? [:],
-                environment: environment,
-                // The UI tests' scenario switch (`AppSession.replace`) waits for this to finish, so keep it
-                // finishing: a clear that never returns would stop every switch.
-                onSignOut: { try await signOut.signedOut() }
-            )
-        }
-        let session = AppSession(auth: makeAuth(arguments))
-        // The session hands on the current sign-in's tokens, so a UI test's scenario switch reaches the mail too.
-        let mail = AppEnvironment.makeMail(arguments: arguments, info: Bundle.main.infoDictionary ?? [:],
-                                           environment: environment, session: session)
-        signOut.mail = mail
+        let (root, push, keptPages) = Self.makeRoot(
+            arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment, platform: .iPhone())
+        let (session, mail) = (root.session, root.mail)
         // A report names the last sync failure's reason (status and Gmail's codes) and whether Google granted the
         // Gmail scope, so a report from a failing inbox says why it fails.
         bugger = BugReporting.make(
@@ -63,27 +50,14 @@ struct PillarApp: App {
                     lastSyncFailure: mail.lastFailureDiagnostic)
             })
         dictation = bugger == nil ? nil : OnDeviceSpeechTranscriptionEngine()
-        let push = Self.makePush(session: session, mail: mail, arguments: arguments, environment: environment)
-        signOut.push = push
         _push = State(initialValue: push)
         _session = State(initialValue: session)
         _mail = State(initialValue: mail)
         _composeOpener = State(initialValue: ComposeOpener(mail: mail))
-        _keptMailPages = State(initialValue: KeptMailPages(mail: mail))
+        _keptMailPages = State(initialValue: keptPages)
         _network = State(initialValue: Self.makeNetworkMonitor(session: session, mail: mail, push: push))
         #if DEBUG
-        let scenarios = UITestScenarios.listen(arguments: arguments) { arguments in
-            // As a launch on the scenario's arguments: its fake Gmail, and the store emptied unless it is kept.
-            await session.replace(
-                with: makeAuth(arguments),
-                beforeSignOut: { signOut.isSwitching = true },
-                beforeSwap: {
-                    signOut.isSwitching = false
-                    FakeGmailServer.serve(AppEnvironment.fakeGmailMode(in: arguments))
-                    await mail.startOver(keepingStore: arguments.contains(AppEnvironment.keepStoreArgument))
-                }
-            )
-        }
+        let scenarios = root.uiTestScenarios(commands: UITestScenarios.iPhoneCommands)
         if scenarios != nil { UIView.setAnimationsEnabled(false) }
         _uiTestScenarios = State(initialValue: scenarios)
         #endif
@@ -184,29 +158,23 @@ struct PillarApp: App {
     }
 }
 
-/// Lets the sign-out hook, made before the mail model, reach it.
-@MainActor
-private final class SignOutRelay {
-    var mail: MailModel?
-    var push: PushRegistration?
-    #if DEBUG
-    /// Set while a UI test's scenario switch signs the old sign-in out. The switch then empties or keeps the store
-    /// itself (`MailModel.startOver`), as the scenario asks.
-    var isSwitching = false
-    #endif
-
-    /// The sign-out hook: erases the account's mail and ends the push registration.
-    func signedOut() async throws {
-        push?.signedOut()
-        #if DEBUG
-        if !isSwitching { try await mail?.eraseAll() }
-        #else
-        try await mail?.eraseAll()
-        #endif
-    }
-}
-
 extension PillarApp {
+    /// The app's root, the push registration on it, which a sign-out ends before it erases the mail, and the kept mail
+    /// pages, which it drops as it erases the mail's files.
+    @MainActor
+    static func makeRoot(
+        arguments: [String], info: [String: Any], environment: [String: String], platform: AppPlatform
+    ) -> (root: AppRoot, push: PushRegistration?, keptPages: KeptMailPages) {
+        var push: PushRegistration?
+        let root = AppRoot(arguments: arguments, info: info, environment: environment, platform: platform) { session, mail in
+            let registration = makePush(
+                session: session, mail: mail, arguments: arguments, info: info, environment: environment)
+            push = registration
+            return { registration?.signedOut() }
+        }
+        return (root, push, KeptMailPages(mail: root.mail))
+    }
+
     /// Retry Gmail and the service hand-off when the network comes back.
     @MainActor
     static func makeNetworkMonitor(
@@ -232,11 +200,11 @@ extension PillarApp {
     /// The token hand-off and the silent-push sync, which `PushAppDelegate` reaches through `PushCoordinator`.
     /// Nil where there is no service to register with.
     @MainActor
-    fileprivate static func makePush(
-        session: AppSession, mail: MailModel, arguments: [String], environment: [String: String]
+    private static func makePush(
+        session: AppSession, mail: MailModel, arguments: [String], info: [String: Any], environment: [String: String]
     ) -> PushRegistration? {
         guard let service = AppEnvironment.makePushService(
-            arguments: arguments, info: Bundle.main.infoDictionary ?? [:], environment: environment
+            arguments: arguments, info: info, environment: environment
         ) else { return nil }
         let registration = PushRegistration(
             service: service,

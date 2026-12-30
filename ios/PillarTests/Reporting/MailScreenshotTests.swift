@@ -137,7 +137,8 @@ struct MailScreenshotTests {
         #expect(try await screen.capture(until: { $0.longestBlackRun < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
 
         cover.showsSheet = false
-        let going = try await screen.capture(until: { _ in true })
+        // A tenth of a second into the dismissal, as before decision 0176: the capture is of the sheet on its way.
+        let going = try await screen.capture(after: .milliseconds(100), until: { _ in true })
         #expect(screen.window.rootViewController?.presentedViewController != nil, "The sheet had gone before the capture")
         #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")
     }
@@ -407,12 +408,13 @@ private final class Screen {
         window.rootViewController = nil
     }
 
-    /// Captures until `accept` takes the capture, or about 5 seconds pass; returns the last capture.
-    func capture(until accept: (Capture) -> Bool) async throws -> Capture {
+    /// Captures, `after` each layout, until `accept` takes the capture, or 10 seconds pass; returns the last capture.
+    func capture(after pause: Duration = .milliseconds(20), until accept: (Capture) -> Bool) async throws -> Capture {
         var last: Capture?
-        for _ in 0..<50 {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while last == nil || ContinuousClock.now < deadline {
             window.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: pause)
             let window = self.window
             let attachment = BuggerScreenCapture.capture(scene: scene, includingWindow: { $0 === window })
             let capture = try Capture(data: try #require(attachment?.data))

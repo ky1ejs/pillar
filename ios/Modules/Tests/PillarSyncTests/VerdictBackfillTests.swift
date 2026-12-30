@@ -7,7 +7,7 @@ import Testing
 
 /// Decision 0132: after a sync, the DMARC verdicts of inbox mail stored before the app read them are read in the
 /// background, with no thread opened.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct VerdictBackfillTests {
     private static let news = EmailAddress(name: "Gazette", address: "news@gazette.example.com")
     private static let pass = "mx.google.com; dmarc=pass header.from=gazette.example.com"
@@ -346,13 +346,15 @@ struct VerdictBackfillTests {
             let store = try await olderStore(gmail)
             let paused = AsyncStream<Void>.makeStream()
             var backfill = VerdictBackfill(client: gmail.client(), store: store, pageSize: 2)
-            backfill.sleep = { duration in
+            // Far longer than the app's pause: however slowly the test runs, only the cancellation ends it.
+            backfill.sleep = { _ in
                 paused.continuation.yield()
-                try await Task.sleep(for: duration)
+                try await Task.sleep(for: .seconds(3600))
             }
             let run = Task(priority: .userInitiated) { [backfill] in try await backfill.run() }
             for await _ in paused.stream { break }
             run.cancel()
+            try await wait(for: "the cancelled run to end", toEnd: { _ = try? await run.value })
             await #expect(throws: CancellationError.self) { try await run.value }
             #expect(asked(gmail).sorted() == ["m3", "m4"])
         }

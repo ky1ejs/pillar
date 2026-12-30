@@ -151,6 +151,9 @@ struct MailImagesTests {
         await cache.release()
         try await loading.value
         #expect(await waitUntil { (try? await page.logoSize()) == "160x48" }, "The image never showed")
+        // A reload the image's arrival started would come after it shows, and nothing reports that none is coming: a
+        // fixed 100 ms, the old interval of `waitUntil`, for one to start (decision 0176).
+        try await Task.sleep(for: .milliseconds(100))
         #expect(try await page.run("String(document.documentElement.dataset.pillarTest)") == "same")
         #expect(await cache.fetches == 1)
     }
@@ -262,12 +265,13 @@ extension MailWebPage {
     }
 }
 
-/// Whether `condition` holds within about 10 seconds, checked every tenth of a second.
+/// Whether `condition` holds within 30 seconds, checked every hundredth of a second, so it returns as soon as it does.
 @MainActor
 func waitUntil(_ condition: () async -> Bool) async -> Bool {
-    for _ in 0..<100 {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
         if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await Task.sleep(for: .milliseconds(10))
     }
     return await condition()
 }

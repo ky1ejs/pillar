@@ -40,8 +40,9 @@ pass "ci.yml's ui-tests job skips only on the script's false"
 
 # What the UI run executes, as the script lists it (decision 0169), against the scripts themselves. ui-tests' one
 # script step is scripts/test-ios --ui-only: no other scripts/ anywhere in the job, a run block's text included, and no
-# local action or workflow.
-ui_runs=$(awk '/^  ui-tests:/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on' "$ci")
+# local action or workflow. Comment lines are left out: they run nothing, and the comment above the job after
+# ui-tests (test-scripts, decision 0172) comes before that job's key.
+ui_runs=$(awk '/^[[:space:]]*#/ { next } /^  ui-tests:/ { on = 1; next } /^  [A-Za-z0-9_-]+:/ { on = 0 } on' "$ci")
 if [ "$(grep -o 'scripts/' <<<"$ui_runs" | wc -l | tr -d ' ')" != 1 ] || ! grep -qE '^ +(- )?run: scripts/test-ios --ui-only$' <<<"$ui_runs" ||
   grep -qE "uses: *[\"']?\./" <<<"$ui_runs"; then
   fail "ci.yml's ui-tests job runs another script than scripts/test-ios --ui-only: $ui_runs"

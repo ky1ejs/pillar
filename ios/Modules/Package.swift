@@ -32,6 +32,7 @@ let package = Package(
         .library(name: "MailFeature", targets: ["MailFeature"]),
         .library(name: "ComposeFeature", targets: ["ComposeFeature"]),
         .library(name: "PillarUI", targets: ["PillarUI"]),
+        .library(name: "PillarRoot", targets: ["PillarRoot"]),
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
@@ -115,16 +116,18 @@ let package = Package(
                 "PillarAvatars", "PillarUI", grdb,
             ]),
 
-        // The models behind compose, a reply, a forward and a `mailto:` link. No views yet, and no other feature: the app
-        // target hands ComposeOpener the mail's services, and the mail its hooks. It links GRDB for the send-as list's
+        // The models behind compose, a reply, a forward and a `mailto:` link, and the views both apps show as they are:
+        // the recipient chips, the suggestions under them and an attachment's preview. No other feature: the app target
+        // hands ComposeOpener the mail's services, and the mail its hooks. It links GRDB for the send-as list's
         // observation.
         .target(
-            name: "ComposeFeature", dependencies: ["PillarStore", "PillarSync", "PillarContacts", grdb],
+            name: "ComposeFeature",
+            dependencies: ["PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", "PillarUI", grdb],
             swiftSettings: extensionSafe),
         // Tests/ComposeFeatureTests/Shared is also compiled into the app's own tests (ios/project.yml).
         .testTarget(
             name: "ComposeFeatureTests",
-            dependencies: ["ComposeFeature", "PillarStore", "PillarSync", "PillarContacts", grdb]),
+            dependencies: ["ComposeFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarUI", grdb]),
 
         // The brand both apps share: colours, the pillar box and its splash, and the seam through which an app blacks
         // out mail in a bug report's screenshot (`redactedMail()`). SwiftUI only, so it builds for macOS and iOS. Its
@@ -132,6 +135,20 @@ let package = Package(
         .target(name: "PillarUI", resources: [.process("Resources")], swiftSettings: extensionSafe),
         // Its name isn't PillarUITests, which is the app's UI test bundle in ios/project.yml.
         .testTarget(name: "PillarUIModuleTests", dependencies: ["PillarUI"]),
+
+        // What builds an app: the session, the mail model and the fake-data mode. The one module that may depend on
+        // features (scripts/engineering/check-swift-modules.sh). An app target passes in what is its platform's.
+        .target(
+            name: "PillarRoot",
+            dependencies: [
+                "PillarStore", "PillarSync", "PillarContacts", "PillarAvatars", "PillarService", "PillarAuth", "MailFeature",
+            ],
+            swiftSettings: extensionSafe),
+        // On the fakes and in temporary folders. Tests/PillarRootTests/Shared is also compiled into the app's own tests
+        // (ios/project.yml).
+        .testTarget(
+            name: "PillarRootTests",
+            dependencies: ["PillarRoot", "PillarStore", "PillarSync", "PillarAuth", "PillarService", "MailFeature"]),
     ],
     // Swift 6 brings complete strict concurrency checking, which ios/project.yml sets for the app's own targets.
     swiftLanguageModes: [.v6]

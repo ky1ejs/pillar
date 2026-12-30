@@ -113,6 +113,8 @@ scripts/check-ios-warnings|ios mac
 .xcode-version|ios mac
 .github/workflows/mac-runner.yml|ios mac
 scripts/test-scripts|
+scripts/ci-complete|
+scripts/test-ci-complete|
 scripts/ci-tested|
 scripts/test-ci-tested|
 scripts/ci-ui-tests|
@@ -139,6 +141,7 @@ scripts/make-mac-icon|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
 scripts/engineering/check-actions-pinned.sh|
+scripts/engineering/check-swift-modules.sh|
 scripts/engineering/a-new-check.sh|service ios mac
 Gemfile|
 Gemfile.lock|

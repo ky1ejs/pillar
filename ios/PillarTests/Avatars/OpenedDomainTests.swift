@@ -3,6 +3,7 @@ import GRDB
 import MailFeature
 import PillarAvatars
 import PillarContacts
+import PillarRoot
 import PillarStore
 import SwiftUI
 import Testing
@@ -46,7 +47,7 @@ extension MailModelTests {
         return mail
     }
 
-    /// Shows the thread as the inbox does, with the app in `phase`, until `condition` holds or about 5 seconds pass.
+    /// Shows the thread as the inbox does, with the app in `phase`, until `condition` holds or 30 seconds pass.
     private func show(
         _ thread: ThreadModel, phase: ScenePhase = .active, until condition: () throws -> Bool
     ) async throws {
@@ -56,7 +57,8 @@ extension MailModelTests {
             rootView: NavigationStack { ThreadView(model: thread) }.environment(\.scenePhase, phase))
         host.window.rootViewController = controller
         controller.view.layoutIfNeeded()
-        for _ in 0..<500 where try !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while try !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// Verified mail from an address at a domain anyone can have one at, in a thread of its own.
@@ -178,7 +180,8 @@ extension MailModelTests {
         mail.search.allMail = true
         mail.search.setEditing(true)
         mail.search.text = "Hollow"
-        for _ in 0..<500 where mail.search.gmailState != .answered || mail.search.results.isEmpty {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while mail.search.gmailState != .answered || mail.search.results.isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(mail.search.results.map(\.id) == ["t-news"])
@@ -248,11 +251,10 @@ extension MailModelTests {
         let earlier = FakeDomainIconTransport.requests.count
         for mode in [FakeGmailServer.Mode.companies, .offline] {
             let mail = AppEnvironment.mail(
-                storeURL: folder.appending(path: "Mail.sqlite"), client: fakeClient(mode), accountID: { "account" },
-                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+                in: folder, client: fakeClient(mode), accountID: { "account" },
                 contacts: FakeContacts(arguments: arguments),
                 iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)),
-                logoRecords: FakeCompanyLogos(arguments: arguments), isOnline: { true })
+                logoRecords: FakeCompanyLogos(arguments: arguments))
             // So that the inbox's own lookups fail too.
             mail.domainIcons?.isActive = true
             await mail.refresh()

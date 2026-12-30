@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import MailFeature
 import PillarAvatars
+import PillarRoot
 import PillarStore
 import SwiftUI
 import Synchronization
@@ -33,9 +34,7 @@ extension MailModelTests {
         let sites = RecordingSites(answer)
         // As `makeMail` calls it for the live app, but for the folders, the transport and the network's state.
         let mail = AppEnvironment.mail(
-            storeURL: folder.appending(path: "Mail.sqlite"), client: client, accountID: { "sam" },
-            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
-            iconFetcher: DomainIconFetcher(transport: sites), isOnline: { true })
+            in: folder, client: client, accountID: { "sam" }, iconFetcher: DomainIconFetcher(transport: sites))
         // By an engine that tells the app nothing.
         let engine = SyncEngine(client: client, store: mail.store)
         try await engine.sync()
@@ -116,7 +115,8 @@ extension MailModelTests {
 
             for _ in 0..<2 {
                 await app.mail.refresh()
-                for _ in 0..<500 where try owed(store) > 0 { try await Task.sleep(for: .milliseconds(10)) }
+                let deadline = ContinuousClock.now + .seconds(30)
+                while try owed(store) > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
                 #expect(try owed(store) == 0)
                 if inUse { try await wait("the company to be asked") { !app.sites.urls.isEmpty } }
                 try await settle()

@@ -8,7 +8,7 @@ import SwiftUI
 /// with one name can be told apart. A person with no name shows the address first. The avatar only reads what the phone
 /// holds, and starts no request (decision 0136). Each row is one button, and mail in a bug report's screenshot (`redactedMail()`). While Contacts access
 /// was never asked, the list ends with a "Suggest from Contacts" row, whose tap asks (decision 0105).
-struct RecipientSuggestionList: View {
+public struct RecipientSuggestionList: View {
     let suggestions: [RecipientSuggestion]
     /// The rows' inset from the sheet's edges, as the sheet's other rows have.
     var margin: CGFloat = 16
@@ -20,6 +20,17 @@ struct RecipientSuggestionList: View {
     /// The circle's size, which grows with the text size.
     @ScaledMetric(relativeTo: .body) private var circle = 40
 
+    public init(
+        suggestions: [RecipientSuggestion], margin: CGFloat = 16, offersContacts: Bool = false,
+        askForContacts: @escaping () -> Void = {}, pick: @escaping (RecipientSuggestion) -> Void
+    ) {
+        self.suggestions = suggestions
+        self.margin = margin
+        self.offersContacts = offersContacts
+        self.askForContacts = askForContacts
+        self.pick = pick
+    }
+
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
         static let list = "compose-suggestions"
@@ -27,7 +38,7 @@ struct RecipientSuggestionList: View {
         static let contacts = "compose-suggest-contacts"
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(suggestions.enumerated()), id: \.element.address) { index, suggestion in
                 Button { pick(suggestion) } label: { row(suggestion) }

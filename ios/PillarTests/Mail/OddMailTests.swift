@@ -99,13 +99,20 @@ extension MailModelTests {
         host.show(page.webView)
         try await page.load(html)
         #expect(await within { (heights.last ?? 0) > 20 }, "\(fixture): heights \(heights)")
-        try await Task.sleep(for: .milliseconds(300))
+        // What the page's last measurement settles at: the signal decision 0176 put in place of a fixed 0.3 s.
+        #expect(await within { !page.isMeasuring }, "\(fixture): the page never settled")
         let height = heights.last ?? 0
         #expect(height > 20 && height < MailHeight.maximum, "\(fixture): height \(height)")
 
         let view = page.webView.bounds.width
         let fits = "String(document.documentElement.scrollWidth <= window.innerWidth)"
         #expect(try await page.run(fits) == "true", "\(fixture) is wider than its viewport")
+        // The scroll view takes a new zoom's size a frame or more after WebKit's page has it: wait until it is the
+        // page's own width at the page's zoom, or the view's where that is narrower, then check it.
+        let pageWidth = Double(try await page.run("String(document.documentElement.scrollWidth)")) ?? 0
+        let laidOut = max(view, CGFloat(pageWidth) * page.webView.pageZoom)
+        #expect(await within { abs(page.webView.scrollView.contentSize.width - laidOut) < 2 },
+                "\(fixture): content \(page.webView.scrollView.contentSize.width), page \(laidOut)")
         #expect(page.webView.scrollView.contentSize.width <= view + 1,
                 "\(fixture): content \(page.webView.scrollView.contentSize.width) in a view \(view) wide")
         switch fixture.number {
@@ -131,12 +138,13 @@ extension MailModelTests {
     }
 }
 
-/// Whether `condition` holds within about 10 seconds, checked every tenth of a second.
+/// Whether `condition` holds within 30 seconds, checked every hundredth of a second, so it returns as soon as it does.
 @MainActor
 private func within(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<100 {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
         if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()
 }

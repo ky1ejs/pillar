@@ -983,8 +983,9 @@ struct MailWebPageTests {
         host.show(page.webView)
         try await page.load(html)
         #expect(await eventually { !heights.all.isEmpty })
-        try await Task.sleep(for: .seconds(2))
+        #expect(await page.settles(), "The page never settled")
         let settled = heights.all.count
+        // Nothing but time shows the height has stopped changing.
         try await Task.sleep(for: .seconds(2))
         #expect(heights.all.count == settled, "Still changing: \(heights.all)")
         #expect(heights.all.count <= 3, "Heights: \(heights.all)")
@@ -1006,12 +1007,12 @@ struct MailWebPageTests {
         let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail that wraps on a narrow view.</p>" }.joined()
         try await page.load(paragraphs)
         #expect(await eventually { heights.last > 0 })
-        try await Task.sleep(for: .seconds(1))
+        #expect(await page.settles(), "The page never settled")
         let narrow = heights.last
 
         page.webView.frame.size.width = 700
         #expect(await eventually { heights.last < narrow * 0.75 }, "Narrow \(narrow), wide \(heights.last)")
-        try await Task.sleep(for: .seconds(1))
+        #expect(await page.settles(), "The page never settled")
         let content = try await page.evaluate("String(\(MailHeight.script))")
         #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
                 "Content \(content), view \(heights.last)")
@@ -1033,13 +1034,13 @@ struct MailWebPageTests {
         let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail that fits any width.</p>" }.joined()
         try await page.load(paragraphs)
         #expect(await eventually { heights.last > 0 })
-        try await Task.sleep(for: .seconds(1))
+        #expect(await page.settles(), "The page never settled")
         #expect(page.webView.pageZoom == 1)
         let narrow = heights.last
 
         page.webView.frame.size.width = 700
         #expect(await eventually { heights.last < narrow * 0.75 }, "Narrow \(narrow), wide \(heights.last)")
-        try await Task.sleep(for: .seconds(1))
+        #expect(await page.settles(), "The page never settled")
         #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom)")
         let content = try await page.evaluate("String(\(MailHeight.script))")
         #expect(Double(content).map { abs($0 - heights.last) < 2 } == true,
@@ -1101,8 +1102,9 @@ struct MailWebPageTests {
             + (wide ? table : "") + paragraphs + "</body></html>"
         try await page.load(html)
         #expect(await eventually { !heights.all.isEmpty })
-        try await Task.sleep(for: .seconds(2))
+        #expect(await page.settles(), "The page never settled")
         let settled = heights.all.count
+        // Nothing but time shows the page has stopped measuring.
         try await Task.sleep(for: .seconds(2))
         #expect(heights.all.count == settled, "Still measuring: \(heights.all.count) heights")
         #expect(heights.all.count <= 4, "Heights: \(heights.all.count)")
@@ -1141,7 +1143,7 @@ struct MailWebPageTests {
             let measured = heights.all.count
             page.webView.frame.size.width = width
             #expect(await eventually { heights.all.count > measured }, "Not measured at \(width)")
-            try await Task.sleep(for: .seconds(1))
+            #expect(await page.settles(), "The page never settled at \(width)")
             #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom) at \(width)")
             #expect(try await page.evaluate(inset) == margin)
             #expect(try await page.evaluate(outer) == box)
@@ -1253,7 +1255,7 @@ struct MailWebPageTests {
         try await page.load("<!doctype html><html><head>\(meta)<style>body{margin:0}</style></head><body>"
             + shape.replacingOccurrences(of: "BODY", with: String(repeating: text, count: 5)) + "</body></html>")
         #expect(await eventually { !heights.all.isEmpty })
-        try await Task.sleep(for: .seconds(1))
+        #expect(await page.settles(), "The page never settled")
         return (page, page.webView.pageZoom)
     }
 
@@ -1566,7 +1568,7 @@ extension MailWebPageTests {
         let webView = WKWebView(frame: .zero, configuration: configuration)
         host.show(webView)
         webView.loadHTMLString(html, baseURL: nil)
-        for _ in 0..<100 where webView.isLoading { try await Task.sleep(for: .milliseconds(100)) }
+        _ = await eventually { !webView.isLoading }
         return try await layout(of: webView)
     }
 
@@ -1659,13 +1661,13 @@ extension MailWebPageTests {
         host.show(page.webView)
         let loading = Task { try await page.load(Self.notification(banner: banner)) }
         #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
-        try await Task.sleep(for: .milliseconds(500))
+        #expect(await page.settles(), "The page never settled")
         let before = try await Self.layout(of: page.webView)
         let heightBefore = heights.last
         #expect(page.webView.isLoading, "The image wasn't held, so this tested nothing")
         await cache.release()
         _ = await loading.result
-        try await Task.sleep(for: .milliseconds(300))
+        #expect(await page.settles(), "The page never settled once the image loaded")
         let after = try await Self.layout(of: page.webView)
 
         #expect(abs(before.box("banner").height - height) < 0.5, "Banner before it loaded: \(before.box("banner"))")
@@ -2046,13 +2048,15 @@ extension WKWebView {
         try #require(kill(pid, SIGKILL) == 0, "kill: \(String(cString: strerror(errno)))")
     }
 
-    /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second.
+    /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second, read every hundredth, so
+    /// it returns as soon as it does.
     fileprivate func shows(_ text: String, tries: Int = 100) async -> Bool {
-        for _ in 0..<tries {
+        let deadline = ContinuousClock.now + .milliseconds(100 * tries)
+        repeat {
             let value = try? await evaluateJavaScript(MailWebPageTests.text, in: nil, contentWorld: .defaultClient)
             if value as? String == text { return true }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+            try? await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
         return false
     }
 }
@@ -2070,14 +2074,21 @@ extension MailWebPage {
     fileprivate func shows(_ text: String, tries: Int = 100) async -> Bool {
         await webView.shows(text, tries: tries)
     }
+
+    /// Whether the page has measured and fitted itself, with no measurement under way and no fit owed, within 30
+    /// seconds: what the fixed settle times waited for (decision 0176). Proves nothing about what comes later; a test
+    /// that shows the page stays settled still waits out its time after this.
+    fileprivate func settles() async -> Bool { await eventually { !isMeasuring } }
 }
 
-/// Whether `condition` holds within about 10 seconds, checked every tenth of a second.
+/// Whether `condition` holds within 30 seconds, checked every hundredth of a second, so it returns as soon as it does.
+/// The limit is long for a loaded 3-core runner and costs nothing when the condition holds sooner.
 @MainActor
 private func eventually(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<100 {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
         if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()
 }

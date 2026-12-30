@@ -1,4 +1,3 @@
-import ComposeFeature
 import ImageIO
 import PillarSync
 import PillarUI
@@ -7,7 +6,7 @@ import SwiftUI
 /// An attachment under the compose sheet's message (PILLAR-210): a small thumbnail of an image from its kept file, or
 /// its type's icon, then its name, truncated in the middle, its size or how its fetch is going, and a remove button.
 /// It is mail: the thumbnail and the text are black in a bug report's screenshot (`redactedMail()`).
-struct ComposeAttachmentPreview: View {
+public struct ComposeAttachmentPreview: View {
     let filename: String
     let mimeType: String
     /// The size, or how the fetch is going (`ComposeModel.detail(of:)`).
@@ -20,7 +19,29 @@ struct ComposeAttachmentPreview: View {
     let canRemove: Bool
     let onRemove: () -> Void
 
-    var body: some View {
+    /// Accessibility identifiers the UI tests find these by.
+    enum ID {
+        static func attachment(_ index: Int) -> String { "compose-attachment-\(index)" }
+        static func loadingPhoto(_ index: Int) -> String { "compose-loading-photo-\(index)" }
+        static func removeAttachment(_ index: Int) -> String { "compose-remove-attachment-\(index)" }
+    }
+
+    public init(
+        filename: String, mimeType: String, detail: String, state: ComposeModel.AttachmentState?, thumbnailFile: URL?,
+        accessibilityLabel: String, index: Int, canRemove: Bool, onRemove: @escaping () -> Void
+    ) {
+        self.filename = filename
+        self.mimeType = mimeType
+        self.detail = detail
+        self.state = state
+        self.thumbnailFile = thumbnailFile
+        self.accessibilityLabel = accessibilityLabel
+        self.index = index
+        self.canRemove = canRemove
+        self.onRemove = onRemove
+    }
+
+    public var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 12) {
                 ComposeAttachmentThumbnail(
@@ -37,7 +58,7 @@ struct ComposeAttachmentPreview: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabel)
-            .accessibilityIdentifier(ComposeView.ID.attachment(index))
+            .accessibilityIdentifier(ID.attachment(index))
             .redactedMail()
             Spacer(minLength: 0)
             if state == .fetching {
@@ -51,16 +72,20 @@ struct ComposeAttachmentPreview: View {
             .buttonStyle(.borderless)
             .disabled(!canRemove)
             .accessibilityLabel("Remove \(filename)")
-            .accessibilityIdentifier(ComposeView.ID.removeAttachment(index))
+            .accessibilityIdentifier(ID.removeAttachment(index))
         }
     }
 }
 
 /// A photo picked whose bytes are still loading: a photo icon with a spinner, which says why Send is off.
-struct ComposeLoadingPhotoPreview: View {
+public struct ComposeLoadingPhotoPreview: View {
     let index: Int
 
-    var body: some View {
+    public init(index: Int) {
+        self.index = index
+    }
+
+    public var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 12) {
                 ComposeAttachmentThumbnail(file: nil, systemImage: "photo")
@@ -73,7 +98,7 @@ struct ComposeLoadingPhotoPreview: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(ComposeModel.loadingPhotoLabel)
-            .accessibilityIdentifier(ComposeView.ID.loadingPhoto(index))
+            .accessibilityIdentifier(ComposeAttachmentPreview.ID.loadingPhoto(index))
             Spacer(minLength: 0)
             ProgressView()
                 .accessibilityHidden(true)

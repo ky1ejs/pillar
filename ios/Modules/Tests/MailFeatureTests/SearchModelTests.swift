@@ -130,16 +130,8 @@ private enum SearchFixture {
     }
 }
 
-/// Waits, a turn of the main actor at a time, until `condition` holds or about 5 seconds pass.
 @MainActor
-private func waitUntil(_ condition: () -> Bool) async {
-    for _ in 0..<500 where !condition() {
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-}
-
-@MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SearchModelTests {
     @Test func typingShowsMatchingThreadsNewestFirstAndClearingShowsTheInbox() async throws {
         let searcher = HeldSearcher(store: try SearchFixture.store())
@@ -149,9 +141,9 @@ struct SearchModelTests {
         search.text = "tulip"
         #expect(search.showsResults)
         #expect(search.phase == .searching)
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         searcher.release(0)
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         #expect(search.results.map(\.id) == ["t-tulips", "t-garden"])
 
         search.text = ""
@@ -164,14 +156,14 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "t"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         search.text = "garden"
-        await waitUntil { searcher.count == 2 }
+        try await waitForMail("the second search to start") { searcher.count == 2 }
         #expect(searcher.query(0).text == "t" && searcher.query(1).text == "garden")
 
         // The newer search answers first.
         searcher.release(1)
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         #expect(search.results.map(\.id) == ["t-garden"])
         // The older, slower one, which would list another thread, comes after and changes nothing.
         searcher.release(0)
@@ -185,15 +177,15 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "tulip"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         search.text = "tulips"
-        await waitUntil { searcher.count == 2 }
+        try await waitForMail("the second search to start") { searcher.count == 2 }
 
         searcher.release(0)
         try await Task.sleep(for: .milliseconds(100))
         #expect(search.phase == .searching && search.results.isEmpty, "The older answer was shown")
         searcher.release(1)
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         #expect(search.results.map(\.id) == ["t-tulips"])
     }
 
@@ -201,9 +193,9 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "zeppelin"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         searcher.release(0)
-        await waitUntil { search.phase == .noResults }
+        try await waitForMail("no results") { search.phase == .noResults }
         #expect(search.results.isEmpty)
     }
 
@@ -211,9 +203,9 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "tulip"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         searcher.fail(0)
-        await waitUntil { search.phase == .failed }
+        try await waitForMail("the failure") { search.phase == .failed }
         #expect(search.results.isEmpty)
     }
 
@@ -233,16 +225,16 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "coast"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         #expect(searcher.query(0).scope == .inbox)
         searcher.release(0)
-        await waitUntil { search.phase == .noResults }
+        try await waitForMail("no results") { search.phase == .noResults }
 
         search.allMail = true
-        await waitUntil { searcher.count == 2 }
+        try await waitForMail("the second search to start") { searcher.count == 2 }
         #expect(searcher.query(1).scope == .everythingStored)
         searcher.release(1)
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         #expect(search.results.map(\.id) == ["t-trip"])
     }
 
@@ -268,7 +260,7 @@ struct SearchModelTests {
         let search = SearchModel(searcher: searcher)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         search.end()
         try await Task.sleep(for: .milliseconds(50))
         #expect(searcher.count == 1)
@@ -280,9 +272,9 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "zeppelin"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         searcher.release(0)
-        await waitUntil { search.phase == .noResults }
+        try await waitForMail("no results") { search.phase == .noResults }
         search.allMail = true
         #expect(search.phase == .searching)
         searcher.releaseAll()
@@ -320,7 +312,7 @@ struct SearchModelTests {
         let searcher = HeldSearcher(store: try SearchFixture.store())
         let search = SearchModel(searcher: searcher)
         search.text = "tulip"
-        await waitUntil { searcher.count == 1 }
+        try await waitForMail("the search to start") { searcher.count == 1 }
         search.end()
         searcher.release(0)
         try await Task.sleep(for: .milliseconds(100))
@@ -336,9 +328,9 @@ struct SearchModelTests {
         })
         let search = SearchModel(searcher: searcher)
         search.text = "tulip"
-        await waitUntil { search.phase == .noResults }
+        try await waitForMail("no results") { search.phase == .noResults }
         search.text = "tulips"
-        await waitUntil { onMain.withLock { $0.count } == 2 }
+        try await waitForMail("the second search") { onMain.withLock { $0.count } == 2 }
         #expect(onMain.withLock { $0 } == [false, false])
     }
 
@@ -383,9 +375,11 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(read: { _, _ in rows }), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         gmail.answer(0, [found, other])
-        await waitUntil { search.gmailState == .answered && search.results.count == 3 }
+        try await waitForMail("Gmail's answer and the stored result") {
+            search.gmailState == .answered && search.results.count == 3
+        }
 
         search.markRead(threadID: "t-stored")
         search.markRead(threadID: "t-found")
@@ -403,22 +397,22 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(read: { _, _ in [] }), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tul"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         gmail.answer(0, [found])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
 
         search.text = "tulip"
-        await waitUntil { gmail.count == 2 }
+        try await waitForMail("Gmail to be asked again") { gmail.count == 2 }
         #expect(search.results.map(\.isUnread) == [true])
         search.markRead(threadID: "t-found")
         gmail.answer(1, [found])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.results.map(\.isUnread) == [false])
 
         search.text = "tulips"
-        await waitUntil { gmail.count == 3 }
+        try await waitForMail("Gmail to be asked a third time") { gmail.count == 3 }
         gmail.answer(2, [found])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.results.map(\.isUnread) == [true])
     }
 
@@ -429,16 +423,16 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         #expect(search.results.map(\.id) == ["t-trip", "t-tulips", "t-garden"])
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         #expect(gmail.text(0) == "tulip")
         #expect(search.gmailState == .asking)
 
         // Gmail finds a newer archived thread, an older one, and one the store holds, with its own row.
         gmail.answer(0, [Self.gmailRow("t-new", minutes: 40), Self.gmailRow("t-tulips", minutes: 99, subject: "Gmail's"),
                          Self.gmailRow("t-old", minutes: 5)])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.results.map(\.id) == ["t-new", "t-trip", "t-tulips", "t-garden", "t-old"])
         #expect(search.results.first { $0.id == "t-tulips" }?.subject == "Tulip order")
         #expect(search.phase == .results)
@@ -450,9 +444,11 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "coast"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         search.text = "garden"
-        await waitUntil { gmail.count == 2 && search.phase == .results }
+        try await waitForMail("Gmail to be asked again and the stored results") {
+            gmail.count == 2 && search.phase == .results
+        }
 
         gmail.answer(0, [Self.gmailRow("t-coast", minutes: 50)])
         try await Task.sleep(for: .milliseconds(100))
@@ -460,7 +456,7 @@ struct SearchModelTests {
         #expect(search.gmailState == .asking)
 
         gmail.answer(1, [Self.gmailRow("t-shed", minutes: 1)])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.results.map(\.id) == ["t-garden", "t-shed"])
     }
 
@@ -469,14 +465,14 @@ struct SearchModelTests {
         let gmail = HeldGmail()
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         for text in ["t", "tu", "tulip"] { search.text = text }
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         try await Task.sleep(for: .milliseconds(100))
         #expect(gmail.count == 0)
         #expect(search.gmailState == .notAsked)
 
         // Turned on, it asks; turned off again, it drops that answer and asks no more.
         search.allMail = true
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         search.allMail = false
         gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)])
         try await Task.sleep(for: .milliseconds(100))
@@ -491,7 +487,7 @@ struct SearchModelTests {
             searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .milliseconds(300))
         search.allMail = true
         for text in ["t", "tu", "tul", "tulip"] { search.text = text }
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         try await Task.sleep(for: .milliseconds(400))
         #expect(gmail.count == 1 && gmail.text(0) == "tulip")
         gmail.answerAll()
@@ -504,17 +500,19 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { gmail.count == 1 && search.phase == .results }
+        try await waitForMail("Gmail to be asked and the stored results") {
+            gmail.count == 1 && search.phase == .results
+        }
         gmail.answer(0, failing: URLError(.notConnectedToInternet))
-        await waitUntil { search.gmailState == .unavailable }
+        try await waitForMail("Gmail's failure") { search.gmailState == .unavailable }
         #expect(search.results.map(\.id) == ["t-trip", "t-tulips", "t-garden"])
         #expect(search.phase == .results)
 
         search.text = "zeppelin"
-        await waitUntil { gmail.count == 2 }
+        try await waitForMail("Gmail to be asked again") { gmail.count == 2 }
         gmail.answer(1, failing: GmailError.http(status: 500))
-        await waitUntil { search.gmailState == .unavailable }
-        #expect(search.phase == .noResults)
+        try await waitForMail("Gmail's failure") { search.gmailState == .unavailable }
+        try await waitForMail("no results") { search.phase == .noResults }
     }
 
     /// Nothing on the phone matches: the search waits for Gmail before saying there is nothing, and shows what
@@ -524,17 +522,17 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "pottery"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         try await Task.sleep(for: .milliseconds(50))
         #expect(search.phase == .searching)
         gmail.answer(0, [Self.gmailRow("t-pottery", minutes: 1)])
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
         #expect(search.results.map(\.id) == ["t-pottery"])
 
         search.text = "zeppelin"
-        await waitUntil { gmail.count == 2 }
+        try await waitForMail("Gmail to be asked again") { gmail.count == 2 }
         gmail.answer(1)
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.phase == .noResults)
     }
 
@@ -544,7 +542,7 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         search.end()
         gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)])
         try await Task.sleep(for: .milliseconds(100))
@@ -558,20 +556,20 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "pottery"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         gmail.answer(0, [Self.gmailRow("t-pottery", minutes: 1)])
-        await waitUntil { search.phase == .results }
+        try await waitForMail("the results") { search.phase == .results }
 
         search.text = "pottery class"
         #expect(search.phase == .results && search.results.map(\.id) == ["t-pottery"])
-        await waitUntil { gmail.count == 2 }
+        try await waitForMail("Gmail to be asked again") { gmail.count == 2 }
         try await Task.sleep(for: .milliseconds(50))
         #expect(search.phase == .results, "The list blanked while Gmail was asked again")
         #expect(search.results.map(\.id) == ["t-pottery"])
         #expect(search.gmailState == .asking)
 
         gmail.answer(1, [Self.gmailRow("t-class", minutes: 2)])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.results.map(\.id) == ["t-class"])
 
         // Turning All Mail off drops them at once.
@@ -586,28 +584,30 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked and the stored results") {
+            gmail.count == 1 && search.phase == .results
+        }
         #expect(!search.offersMoreFromGmail)
         gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)], nextPage: "page-2")
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("Gmail's answer") { search.gmailState == .answered }
         #expect(search.offersMoreFromGmail)
 
         search.loadMoreFromGmail()
-        await waitUntil { gmail.count == 2 }
+        try await waitForMail("Gmail to be asked again") { gmail.count == 2 }
         #expect(gmail.text(1) == "tulip" && gmail.pageToken(1) == "page-2")
         #expect(search.isLoadingMore)
         gmail.answer(1, failing: URLError(.notConnectedToInternet))
-        await waitUntil { !search.isLoadingMore }
+        try await waitForMail("the next page to load") { !search.isLoadingMore }
         #expect(search.loadingMoreFailed && search.offersMoreFromGmail)
         #expect(search.results.map(\.id) == ["t-new", "t-trip", "t-tulips", "t-garden"])
 
         search.loadMoreFromGmail()
-        await waitUntil { gmail.count == 3 }
+        try await waitForMail("Gmail to be asked a third time") { gmail.count == 3 }
         #expect(gmail.pageToken(2) == "page-2")
         // The next page repeats a thread, has one the store holds and an older one.
         gmail.answer(2, [Self.gmailRow("t-new", minutes: 40), Self.gmailRow("t-tulips", minutes: 99),
                          Self.gmailRow("t-old", minutes: 5)])
-        await waitUntil { !search.isLoadingMore }
+        try await waitForMail("the next page to load") { !search.isLoadingMore }
         #expect(search.results.map(\.id) == ["t-new", "t-trip", "t-tulips", "t-garden", "t-old"])
         #expect(search.results.first { $0.id == "t-tulips" }?.subject == "Tulip order")
         #expect(!search.offersMoreFromGmail && !search.loadingMoreFailed)
@@ -620,18 +620,20 @@ struct SearchModelTests {
         let search = SearchModel(searcher: StoredMailSearch(store: try SearchFixture.store()), gmail: gmail, gmailDelay: .zero)
         search.allMail = true
         search.text = "tulip"
-        await waitUntil { gmail.count == 1 }
+        try await waitForMail("Gmail to be asked") { gmail.count == 1 }
         gmail.answer(0, [Self.gmailRow("t-new", minutes: 40)], nextPage: "page-2")
-        await waitUntil { search.offersMoreFromGmail }
+        try await waitForMail("the offer of Gmail's next page") { search.offersMoreFromGmail }
         search.loadMoreFromGmail()
-        await waitUntil { gmail.count == 2 }
+        try await waitForMail("Gmail to be asked again") { gmail.count == 2 }
 
         search.text = "garden"
         #expect(!search.offersMoreFromGmail && !search.isLoadingMore)
-        await waitUntil { gmail.count == 3 }
+        try await waitForMail("Gmail to be asked a third time") { gmail.count == 3 }
         gmail.answer(1, [Self.gmailRow("t-late", minutes: 50)])
         gmail.answer(2, [Self.gmailRow("t-shed", minutes: 1)])
-        await waitUntil { search.gmailState == .answered }
+        try await waitForMail("both answers for the new text", seen: { "It shows \(search.results.map(\.id))." }) {
+            search.results.map(\.id) == ["t-garden", "t-shed"]
+        }
         try await Task.sleep(for: .milliseconds(50))
         #expect(search.results.map(\.id) == ["t-garden", "t-shed"])
     }

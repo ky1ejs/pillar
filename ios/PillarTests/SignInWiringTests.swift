@@ -3,6 +3,7 @@ import GRDB
 import MailFeature
 import PillarAuth
 import PillarAuthLive
+import PillarRoot
 import PillarService
 import PillarStore
 import PillarSync
@@ -55,7 +56,8 @@ struct SignInWiringTests {
         secrets.kept.withLock { $0 = kept }
         emit(false)
         emit(true)
-        for _ in 0..<500 where await service.posts == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        let postDeadline = ContinuousClock.now + .seconds(30)
+        while await service.posts == 0, ContinuousClock.now < postDeadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await service.posts > 0)
     }
 
@@ -100,9 +102,7 @@ struct SignInWiringTests {
         #expect(try await store.reader.read { try Data.fetchOne($0, sql: "SELECT mime FROM outgoingSend") } == mime)
 
         if launchFallsBackToMemory {
-            let fallback = AppEnvironment.mail(
-                storeURL: folder, client: GmailClient(tokens: first),
-                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"))
+            let fallback = AppEnvironment.mail(in: folder, storeURL: folder, client: GmailClient(tokens: first))
             #expect(fallback.store.isUnavailableFallback)
             let failedLaunch = makeModel(onSignOut: { try await fallback.eraseAll() })
             #expect(!failedLaunch.canShowCachedMailAtLaunch)

@@ -23,8 +23,14 @@ name: CI
 # The overflow that sent test-ios to GitHub's runner at OVERFLOW_AT (decision 0142) is off, in the runner job below
 # (decision 0173). test-mac and ui-tests never overflow.
 #
-# The checks that read the whole repo (scripts.yml, engineering-checks.yml) run on every change, in their own
-# workflows. image.yml publishes the service's image from main; the job that builds it on a pull request is here.
+# The workflow scripts' tests and the repo checks (test-scripts, git-lfs, actions-pinned, apple-project) read files
+# across the repo, so they run on every change and wait for nothing. They were scripts.yml and engineering-checks.yml
+# until decision 0172 moved them here under the same names. image.yml publishes the service's image from main; the job
+# that builds it on a pull request is here.
+#
+# The last job, ci-complete, waits for every other job and is the one status that stands for them all (decision 0172).
+# scripts/ci-complete decides it from each job's result and what `changes` decided. A new job goes in ci-complete's
+# needs and in scripts/ci-complete's JOBS, with its skip rule; scripts/test-ci-complete fails until it is in both.
 
 on:
   pull_request:
@@ -414,3 +420,84 @@ jobs:
             !ios/build/LaunchCheck/DerivedData/Index.noindex
       - name: Run the UI tests
         run: scripts/test-ios --ui-only
+
+  # The tests of the scripts the workflows run (scripts/test-scripts has the list), on every change. Moved from
+  # scripts.yml unchanged (decision 0172).
+  test-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the workflow scripts
+        run: scripts/test-scripts
+
+  # The engineering rules a script can check, from kstack's engineering plugin. The scripts are copies in
+  # scripts/engineering/, so a change to the rules reaches this repo only when someone copies them again. Each runs on
+  # every change. Moved from engineering-checks.yml unchanged (decision 0172).
+  actions-pinned:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Actions pinned to a commit SHA
+        run: bash scripts/engineering/check-actions-pinned.sh
+
+  apple-project:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generated project, deployment target, Xcode selected
+        run: |
+          if [ ! -d ios ]; then
+            echo "::notice::No ios/ folder yet, so there is no project to check."
+            exit 0
+          fi
+          bash scripts/engineering/check-apple-project.sh
+
+  git-lfs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The check reads blobs from the index, so the checkout needs no `lfs: true` (decision 0034).
+      - name: Video, audio and large binaries in Git LFS
+        run: bash scripts/engineering/check-lfs.sh
+
+  # The one status that stands for every job here (decision 0172). It always runs, once every job in its needs has
+  # ended, and passes only when each passed or was skipped because the workflow chose to skip it: scripts/ci-complete
+  # compares each job's result with what `changes` decided and the event, and fails on a job skipped because one it
+  # waits for failed, on a failed or cancelled job, on a `changes` that didn't succeed and on anything it doesn't know.
+  # It reads only the needs context, never the checks API. `runner` is the reusable workflow's caller job: its result
+  # is that of mac-runner.yml's job, whose check is "runner / choose a runner".
+  # Its needs list every other job, one a line; scripts/test-ci-complete fails when a job of this file is missing.
+  ci-complete:
+    if: ${{ always() }}
+    needs:
+      - changes
+      - test-service
+      - dead-code-service
+      - build-image
+      - runner
+      - test-ios
+      - test-mac
+      - dead-code-ios
+      - ui-tests
+      - test-scripts
+      - actions-pinned
+      - apple-project
+      - git-lfs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job passed or was skipped as the workflow chose
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: scripts/ci-complete "$GITHUB_EVENT_NAME" "$GITHUB_REF" <<<"$NEEDS"

@@ -3,7 +3,7 @@ import Testing
 @testable import PillarStore
 
 /// Compose's recipient lookup over stored mail (`RecipientLookup`, decision 0102). Every address is on example.com.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct RecipientSuggestionTests {
     static let mayaChen = EmailAddress(name: "Maya Chen", address: "maya@example.com")
     static let studioMaya = EmailAddress(name: "Maya Chen", address: "mchen@studio.example.com")

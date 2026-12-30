@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Decides ci.yml's closing status, ci-complete: whether every other job of the run ended as the workflow meant it to
+# (decision 0172). CI's ci-complete job runs it once every other job has ended, and fails when it exits non-zero.
+#
+#   scripts/ci-complete EVENT REF <NEEDS      one line for each job, then exit 0 when every job is accepted, 1 if not
+#   scripts/ci-complete --check-list [FILE]   checks that FILE (ci.yml by default), ci-complete's needs and JOBS below
+#                                             name the same jobs; exit 1 naming each difference
+#
+# EVENT and REF are the run's GITHUB_EVENT_NAME and GITHUB_REF. NEEDS is the ci-complete job's `needs` context as JSON,
+# `${{ toJSON(needs) }}`: an object with an entry for each job it waits for, holding the job's `result` (success,
+# failure, cancelled or skipped) and its `outputs`.
+#
+# A job is accepted when its result is success, or when it is skipped and the workflow itself chose to skip it, read
+# from what the `changes` job decided and from the event, with the same rule as the job's own `if` in ci.yml:
+# - test-service and dead-code-service: `changes` succeeded and said service=false;
+# - build-image: the same, or the run isn't for a pull request;
+# - test-ios: `changes` succeeded and said ios=false, or test-ios-tested=true (scripts/ci-tested, decision 0107);
+# - test-mac: the same, with mac and test-mac-tested;
+# - dead-code-ios: `changes` succeeded and said ios=false and mac=false, or dead-code-ios-tested=true;
+# - ui-tests: the run isn't a push to main, or `changes` succeeded and said ios=false or ui-tests=false (decision 0144).
+# `changes`, `runner` and the repo checks (test-scripts, git-lfs, actions-pinned, apple-project) are never skipped by
+# choice, so they must succeed. A job skipped any other way was skipped because a job it waits for failed or was
+# cancelled, as test-ios is when `runner` fails, and it fails ci-complete. One cancelled job is accepted: ui-tests on a
+# push to main (EVENT push, REF refs/heads/main), whose waiting run a newer push's replaces, which GitHub records as
+# cancelled; the newer run carries the suite (Kyle's yes to PILLAR-D165, decision 0172). A ui-tests cancelled by hand
+# there passes too, since the two look the same, and so does one GitHub cut off at its timeout-minutes, which it also
+# records as cancelled; scripts/test-ios --ui-only stops itself first, and scripts/test-ci-complete keeps its limit
+# under the job's. Any other job that failed or was cancelled fails ci-complete, and so do
+# a `changes` that didn't succeed, and anything this script doesn't know: a result other than success or skipped, a
+# job missing from NEEDS or one NEEDS has that JOBS doesn't, an event other than pull_request or push, or NEEDS that
+# isn't a JSON object. It fails closed.
+#
+# A job added to ci.yml goes in three places: ci.yml, ci-complete's `needs` there, and JOBS here with its rule in
+# skip_reason. --check-list, which scripts/test-ci-complete runs on ci.yml, fails until all three agree.
+#
+# Runs under the bash 3.2 that macOS ships. Needs jq.
+set -euo pipefail
+# sort and comm compare byte by byte, whatever the machine's locale.
+export LC_ALL=C
+
+# Every job ci-complete waits for: every job of ci.yml but ci-complete itself.
+JOBS="changes test-service dead-code-service build-image runner test-ios test-mac dead-code-ios ui-tests test-scripts git-lfs actions-pinned apple-project"
+CLOSING=ci-complete
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+# --check-list ------------------------------------------------------------------------------------------------------
+
+# yml_jobs FILE: the job IDs of a workflow, one per line: the keys at two spaces' indent under a top-level `jobs:`.
+# A line at that indent that isn't a plain key, such as a quoted one, prints "?" and the line, so it can't pass.
+yml_jobs() {
+  grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); next }
+    injobs && /^  [^[:space:]]/ {
+      if ($0 ~ /^  [A-Za-z0-9_-]+:[[:space:]]*$/) { k = $0; sub(/^  /, "", k); sub(/:.*/, "", k); print k }
+      else print "? " $0
+    }'
+}
+
+# closing_field FILE FIELD: under the ci-complete job, `if` prints the value of its `if:` line, and `needs` prints the
+# items of its `needs:` block list, one per line. A `needs:` in any other form, such as `needs: [ a, b ]`, prints "?".
+closing_field() {
+  grep -Ev '^[[:space:]]*(#|$)' "$1" | awk -v job="$CLOSING" -v field="$2" '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inclosing = 0; next }
+    injobs && /^  [^[:space:]]/ { inclosing = ($0 ~ ("^  " job ":[[:space:]]*$")); inneeds = 0; next }
+    !inclosing { next }
+    /^    [^[:space:]]/ {
+      inneeds = 0
+      if (field == "if" && $0 ~ /^    if:/) { v = $0; sub(/^    if:[[:space:]]*/, "", v); print v }
+      if (field == "needs" && $0 ~ /^    needs:/) {
+        if ($0 ~ /^    needs:[[:space:]]*$/) inneeds = 1; else print "?"
+      }
+      next
+    }
+    inneeds && field == "needs" {
+      if ($0 ~ /^      - [A-Za-z0-9_-]+[[:space:]]*$/) { v = $0; sub(/^      - /, "", v); sub(/[[:space:]]+$/, "", v); print v }
+      else print "?"
+    }'
+}
+
+check_list() {
+  local file=$1 jobs needs known bad=0 j
+  [ -f "$file" ] || { echo "ci-complete: $file doesn't exist." >&2; exit 1; }
+  jobs=$(yml_jobs "$file")
+  if grep -q '^? ' <<<"$jobs"; then
+    echo "ci-complete: $file has a line at a job's indent that isn't a plain job key: $(grep '^? ' <<<"$jobs" | head -1 | cut -c3-)" >&2
+    exit 1
+  fi
+  grep -qx "$CLOSING" <<<"$jobs" || { echo "ci-complete: $file has no $CLOSING job." >&2; exit 1; }
+  # shellcheck disable=SC2016 # the workflow's own text, not a shell expansion
+  case "$(closing_field "$file" if)" in
+    'always()' | '${{ always() }}') ;;
+    *)
+      echo "ci-complete: $CLOSING's if in $file is '$(closing_field "$file" if)', not \${{ always() }}: it must run whatever the other jobs did, or a skipped $CLOSING would pass." >&2
+      bad=1
+      ;;
+  esac
+  needs=$(closing_field "$file" needs)
+  if [ -z "$needs" ] || grep -qx '?' <<<"$needs"; then
+    echo "ci-complete: $CLOSING's needs in $file isn't a block list of job IDs (needs: then one '- job' line each)." >&2
+    exit 1
+  fi
+  jobs=$(grep -vx "$CLOSING" <<<"$jobs" | sort)
+  needs=$(sort <<<"$needs")
+  known=$(tr ' ' '\n' <<<"$JOBS" | sort)
+  for j in $(comm -23 <(echo "$jobs") <(echo "$needs")); do
+    echo "ci-complete: $j is a job in $file but not in $CLOSING's needs." >&2
+    bad=1
+  done
+  for j in $(comm -13 <(echo "$jobs") <(echo "$needs")); do
+    echo "ci-complete: $CLOSING's needs name $j, which is no job in $file." >&2
+    bad=1
+  done
+  for j in $(comm -23 <(echo "$jobs") <(echo "$known")); do
+    echo "ci-complete: $j is a job in $file but not in JOBS in scripts/ci-complete, which has no rule for it." >&2
+    bad=1
+  done
+  for j in $(comm -13 <(echo "$jobs") <(echo "$known")); do
+    echo "ci-complete: JOBS in scripts/ci-complete names $j, which is no job in $file." >&2
+    bad=1
+  done
+  if [ -n "$(uniq -d <<<"$needs")" ]; then
+    echo "ci-complete: $CLOSING's needs name a job twice: $(uniq -d <<<"$needs" | tr '\n' ' ')" >&2
+    bad=1
+  fi
+  [ "$bad" = 0 ] || exit 1
+  echo "ci-complete: $file's $(wc -l <<<"$jobs" | tr -d ' ') jobs, $CLOSING's needs and JOBS agree."
+}
+
+if [ "${1:-}" = --check-list ]; then
+  [ "$#" -le 2 ] || { echo "usage: scripts/ci-complete --check-list [FILE]" >&2; exit 2; }
+  check_list "${2:-$ROOT/.github/workflows/ci.yml}"
+  exit 0
+fi
+
+# The verdict ---------------------------------------------------------------------------------------------------------
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: scripts/ci-complete EVENT REF <NEEDS | scripts/ci-complete --check-list [FILE]" >&2
+  exit 2
+fi
+event=$1
+ref=$2
+command -v jq >/dev/null || { echo "ci-complete: FAIL: jq isn't on PATH, so the jobs' results can't be read." >&2; exit 1; }
+
+needs=$(cat)
+# "job <job> <result>" lines, and "out <output>=<value>" lines for the changes job's outputs. A job ID that isn't a
+# plain one fails the read. A result, or an output's value, of anything but letters, digits, '_', '.' and '-' reads as
+# "?", which no rule accepts, so no line can be mistaken for another.
+lines=$(jq -r '
+  def plain: tostring | if test("^[A-Za-z0-9_.-]+$") then . else "?" end;
+  if type != "object" then error("not an object") else . end
+  | (to_entries[]
+      | if (.key | test("^[A-Za-z0-9_-]+$")) then . else error("a job ID it cannot read") end
+      | "job \(.key) \(if (.value | type) == "object" then (.value.result // "?" | plain) else "?" end)"),
+    ((if (.changes | type) == "object" and (.changes.outputs | type) == "object" then .changes.outputs else {} end)
+      | to_entries[] | select(.key | test("^[A-Za-z0-9_-]+$")) | "out \(.key)=\(.value | plain)")' <<<"$needs" 2>/dev/null) || {
+  echo "ci-complete: FAIL: the needs context isn't a JSON object of jobs." >&2
+  exit 1
+}
+
+case "$event" in
+  pull_request | push) ;;
+  *) echo "ci-complete: FAIL: the event '$event' is one this script has no rules for." >&2; exit 1 ;;
+esac
+
+result() { awk -v j="$1" '$1 == "job" && $2 == j { print $3; exit }' <<<"$lines"; }
+out() { awk -v k="$1" 'index($0, "out " k "=") == 1 { print substr($0, length("out " k "=") + 1); exit }' <<<"$lines"; }
+
+changes_ok=false
+[ "$(result changes)" = success ] && changes_ok=true
+# chose OUTPUT VALUE: `changes` succeeded and wrote exactly VALUE for OUTPUT.
+chose() { [ "$changes_ok" = true ] && [ "$(out "$1")" = "$2" ]; }
+
+# skip_reason JOB: why the workflow itself chose to skip JOB in this run, or nothing when it didn't. Each rule is the
+# job's own `if` in ci.yml, turned round.
+skip_reason() {
+  case "$1" in
+    test-service | dead-code-service)
+      if chose service false; then echo "changes didn't select the service"; fi ;;
+    build-image)
+      if [ "$event" != pull_request ]; then echo "it runs on pull requests only"
+      elif chose service false; then echo "changes didn't select the service"; fi ;;
+    test-ios)
+      if chose ios false; then echo "changes didn't select the iPhone app"
+      elif chose test-ios-tested true; then echo "scripts/ci-tested found the merged pull request passed it on this tree"; fi ;;
+    test-mac)
+      if chose mac false; then echo "changes didn't select the Mac app"
+      elif chose test-mac-tested true; then echo "scripts/ci-tested found the merged pull request passed it on this tree"; fi ;;
+    dead-code-ios)
+      if chose ios false && chose mac false; then echo "changes selected neither app"
+      elif chose dead-code-ios-tested true; then echo "scripts/ci-tested found the merged pull request passed it on this tree"; fi ;;
+    ui-tests)
+      if [ "$event" != push ] || [ "$ref" != refs/heads/main ]; then echo "it runs on a push to main only"
+      elif chose ios false; then echo "changes didn't select the iPhone app"
+      elif chose ui-tests false; then echo "scripts/ci-ui-tests found the TestFlight workflow runs the suite for this push"; fi ;;
+    # changes, runner and the repo checks: never skipped by choice.
+    *) ;;
+  esac
+}
+
+bad=0
+while read -r job; do
+  case " $JOBS " in
+    *" $job "*) ;;
+    *) echo "ci-complete: FAIL: $job: a job this script has no rule for (add it to JOBS and skip_reason)"; bad=1 ;;
+  esac
+done < <(awk '$1 == "job" { print $2 }' <<<"$lines")
+for job in $JOBS; do
+  r=$(result "$job")
+  case "$r" in
+    "")
+      echo "ci-complete: FAIL: $job: not among the jobs ci-complete waited for"; bad=1 ;;
+    success)
+      echo "ci-complete: ok: $job: success" ;;
+    cancelled)
+      if [ "$job" = ui-tests ] && [ "$event" = push ] && [ "$ref" = refs/heads/main ]; then
+        echo "ci-complete: ok: ui-tests: cancelled, on a push to main, where a newer push's run replaces a waiting one (PILLAR-D165)"
+      else
+        echo "ci-complete: FAIL: $job: cancelled"; bad=1
+      fi
+      ;;
+    skipped)
+      why=$(skip_reason "$job")
+      if [ -n "$why" ]; then
+        echo "ci-complete: ok: $job: skipped, as the workflow chose: $why"
+      else
+        echo "ci-complete: FAIL: $job: skipped, though nothing the workflow decided skips it, so a job it waits for failed or was cancelled"
+        bad=1
+      fi
+      ;;
+    *)
+      echo "ci-complete: FAIL: $job: $r"; bad=1 ;;
+  esac
+done
+if [ "$changes_ok" != true ]; then
+  echo "ci-complete: FAIL: changes didn't succeed, so no skip that depends on what it decided is accepted"
+  bad=1
+fi
+[ "$bad" = 0 ] || exit 1
+echo "ci-complete: every job passed or was skipped as the workflow chose."

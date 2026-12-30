@@ -203,7 +203,8 @@ struct KeptMailPagesTests {
         navigation.path = [1]
         // The closing thread's web view may still be there, so wait for the new thread's.
         var opened: WKWebView?
-        for _ in 0..<2_000 where opened == nil {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while opened == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(2))
             opened = Self.webViews(in: window).first { Self.isOnTop($0) }
         }

@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Tests scripts/ci-complete (decision 0172): each kind of skip ci-complete must accept and each it must refuse, a failed
+# or cancelled job, the one cancel it accepts (ui-tests on a push to main), a `changes` that didn't succeed, and input
+# it doesn't know; then that its list of jobs matches
+# ci.yml's, and that the list check fails on a copy of ci.yml with a job added, a job left out of ci-complete's needs,
+# or ci-complete's `if` or `needs` in another form; and that scripts/test-ios --ui-only stops itself well before ci.yml's
+# ui-tests job reaches its own limit, so a hung UI run on main fails rather than ends as the cancel ci-complete accepts.
+#
+# Needs bash and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CI_COMPLETE="$ROOT/scripts/ci-complete"
+CI_YML="$ROOT/.github/workflows/ci.yml"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+JOBS=$(sed -n 's/^JOBS="\(.*\)"$/\1/p' "$CI_COMPLETE")
+[ -n "$JOBS" ] || fail "no JOBS line in scripts/ci-complete"
+
+# needs ARG...: a needs context in which every job succeeded and `changes` selected every target and named no job as
+# tested, as on a pull request that changes ci.yml, with these changes: JOB=RESULT sets a job's result, out:KEY=VALUE
+# sets one of the changes job's outputs, drop:JOB leaves a job out, and add:JOB adds one that succeeded.
+needs() {
+  jq -n --arg jobs "$JOBS" '
+    reduce ($jobs | split(" ")[]) as $j ({}; .[$j] = {result: "success", outputs: {}})
+    | .changes.outputs = {service: "true", ios: "true", mac: "true", "test-ios-tested": "", "test-mac-tested": "",
+        "dead-code-ios-tested": "", "ui-tests": "", "studio-overflow": "false", "studio-queue": "1 job queued (overflow at 4)"}
+    | .runner.outputs = {"runs-on": "\"pillar-mac\"", studio: "true"}
+    | reduce $ARGS.positional[] as $a (.;
+        if ($a | startswith("out:")) then ($a[4:] | split("=")) as $kv | .changes.outputs[$kv[0]] = ($kv[1:] | join("="))
+        elif ($a | startswith("drop:")) then del(.[$a[5:]])
+        elif ($a | startswith("add:")) then .[$a[4:]] = {result: "success", outputs: {}}
+        else ($a | split("=")) as $kv | .[$kv[0]] = ((.[$kv[0]] // {outputs: {}}) | .result = $kv[1]) end)' --args "$@"
+}
+
+# The skips of a run whose `changes` selected nothing, as for a docs-only pull request.
+NOTHING=(out:service=false out:ios=false out:mac=false test-service=skipped dead-code-service=skipped build-image=skipped test-ios=skipped test-mac=skipped dead-code-ios=skipped ui-tests=skipped)
+
+# verdict NAME WANT LINE EVENT REF ARG...: ci-complete EVENT REF, given needs ARG..., passes (WANT=pass) or fails
+# (WANT=fail), and prints LINE among its output when LINE isn't empty.
+verdict() {
+  local name=$1 want=$2 line=$3 event=$4 ref=$5 code=0
+  shift 5
+  needs "$@" >"$tmp/needs.json"
+  "$CI_COMPLETE" "$event" "$ref" <"$tmp/needs.json" >"$tmp/out" 2>&1 || code=$?
+  case "$want:$code" in
+    pass:0 | fail:1) ;;
+    *) fail "$name: exited $code, want $want; it printed: $(cat "$tmp/out")" ;;
+  esac
+  if [ -n "$line" ] && ! grep -qF -- "$line" "$tmp/out"; then
+    fail "$name: didn't print '$line'; it printed: $(cat "$tmp/out")"
+  fi
+  if [ "$want" = pass ]; then pass "$name: ci-complete passes"; else pass "$name: ci-complete fails"; fi
+}
+
+# The event and ref of a pull request's run and of a push to main.
+PR=(pull_request refs/pull/1/merge)
+MAIN=(push refs/heads/main)
+
+# What it accepts.
+verdict "a pull request on which every job ran and passed, apart from ui-tests" pass "ok: ui-tests: skipped, as the workflow chose: it runs on a push to main only" "${PR[@]}" ui-tests=skipped
+verdict "a pull request that selects no target (docs only)" pass "ok: test-ios: skipped, as the workflow chose: changes didn't select the iPhone app" "${PR[@]}" "${NOTHING[@]}"
+verdict "a pull request for the service alone" pass "ok: dead-code-ios: skipped, as the workflow chose: changes selected neither app" "${PR[@]}" out:ios=false out:mac=false test-ios=skipped test-mac=skipped dead-code-ios=skipped ui-tests=skipped
+verdict "a pull request for the Mac app alone, dead-code-ios running for it" pass "ok: test-mac: success" "${PR[@]}" out:service=false out:ios=false test-service=skipped dead-code-service=skipped build-image=skipped test-ios=skipped ui-tests=skipped
+verdict "a push to main, where build-image never runs" pass "ok: build-image: skipped, as the workflow chose: it runs on pull requests only" "${MAIN[@]}" build-image=skipped
+verdict "a push to main whose merged pull request passed test-ios, test-mac and dead-code-ios on this tree" pass "ok: test-mac: skipped, as the workflow chose: scripts/ci-tested found the merged pull request passed it on this tree" "${MAIN[@]}" build-image=skipped out:test-ios-tested=true out:test-mac-tested=true out:dead-code-ios-tested=true test-ios=skipped test-mac=skipped dead-code-ios=skipped
+verdict "a push to main that starts TestFlight, which runs the UI suite" pass "ok: ui-tests: skipped, as the workflow chose: scripts/ci-ui-tests found the TestFlight workflow runs the suite for this push" "${MAIN[@]}" build-image=skipped out:ui-tests=false ui-tests=skipped
+verdict "a push to main that selects no target" pass "" "${MAIN[@]}" "${NOTHING[@]}"
+
+# A skip the workflow didn't choose: one caused by a failed or cancelled job it waits for.
+verdict "test-ios skipped because runner failed" fail "FAIL: test-ios: skipped, though nothing the workflow decided skips it" "${PR[@]}" runner=failure test-ios=skipped test-mac=skipped ui-tests=skipped
+verdict "test-ios skipped while runner passed and changes selected the app" fail "FAIL: test-ios: skipped, though" "${PR[@]}" test-ios=skipped ui-tests=skipped
+verdict "test-mac skipped while changes selected the Mac app" fail "FAIL: test-mac: skipped, though" "${PR[@]}" test-mac=skipped ui-tests=skipped
+verdict "test-service skipped while changes selected the service" fail "FAIL: test-service: skipped, though" "${PR[@]}" test-service=skipped ui-tests=skipped
+verdict "dead-code-service skipped while changes selected the service" fail "FAIL: dead-code-service: skipped, though" "${PR[@]}" dead-code-service=skipped ui-tests=skipped
+verdict "build-image skipped on a pull request that selects the service" fail "FAIL: build-image: skipped, though" "${PR[@]}" build-image=skipped ui-tests=skipped
+verdict "dead-code-ios skipped while changes selected only the Mac app" fail "FAIL: dead-code-ios: skipped, though" "${PR[@]}" out:ios=false test-ios=skipped dead-code-ios=skipped ui-tests=skipped
+verdict "ui-tests skipped on a push to main that changes the app and starts no TestFlight run" fail "FAIL: ui-tests: skipped, though" "${MAIN[@]}" build-image=skipped ui-tests=skipped
+verdict "test-ios skipped on a push to main where ci-tested named only test-mac" fail "FAIL: test-ios: skipped, though" "${MAIN[@]}" build-image=skipped out:test-mac-tested=true test-ios=skipped test-mac=skipped
+verdict "a repo check skipped" fail "FAIL: test-scripts: skipped, though" "${PR[@]}" ui-tests=skipped test-scripts=skipped
+verdict "runner skipped" fail "FAIL: runner: skipped, though" "${PR[@]}" ui-tests=skipped runner=skipped test-ios=skipped test-mac=skipped
+# A skip is trusted only when `changes` succeeded and wrote exactly 'false' (or 'true' for a -tested output).
+verdict "test-ios skipped with an ios output of 'False'" fail "FAIL: test-ios: skipped, though" "${PR[@]}" ui-tests=skipped out:ios=False test-ios=skipped
+verdict "test-ios skipped with an empty ios output" fail "FAIL: test-ios: skipped, though" "${PR[@]}" ui-tests=skipped out:ios= test-ios=skipped
+verdict "every job skipped after changes failed, its outputs saying false" fail "FAIL: changes: failure" "${PR[@]}" changes=failure "${NOTHING[@]}"
+
+# Failed and cancelled jobs, and a changes that didn't succeed.
+verdict "test-ios failed" fail "FAIL: test-ios: failure" "${PR[@]}" ui-tests=skipped test-ios=failure
+verdict "dead-code-ios failed, a check main's rules don't require by name" fail "FAIL: dead-code-ios: failure" "${PR[@]}" ui-tests=skipped dead-code-ios=failure
+verdict "git-lfs failed" fail "FAIL: git-lfs: failure" "${PR[@]}" ui-tests=skipped git-lfs=failure
+verdict "test-mac cancelled" fail "FAIL: test-mac: cancelled" "${PR[@]}" ui-tests=skipped test-mac=cancelled
+verdict "a failure in a job the workflow chose to skip for, ui-tests on main" fail "FAIL: ui-tests: failure" "${MAIN[@]}" build-image=skipped out:ui-tests=false ui-tests=failure
+verdict "changes failed, and every job ran and passed" fail "FAIL: changes didn't succeed" "${PR[@]}" ui-tests=skipped changes=failure
+verdict "changes cancelled" fail "FAIL: changes: cancelled" "${PR[@]}" ui-tests=skipped changes=cancelled
+
+# A cancelled ui-tests (Kyle's yes to PILLAR-D165): accepted on a push to main, where a newer push's run replaces a
+# waiting one, and nowhere else; and no other job's cancel is accepted there.
+verdict "ui-tests cancelled on a push to main" pass "ok: ui-tests: cancelled, on a push to main" "${MAIN[@]}" build-image=skipped ui-tests=cancelled
+verdict "ui-tests cancelled on a pull request" fail "FAIL: ui-tests: cancelled" "${PR[@]}" ui-tests=cancelled
+verdict "ui-tests cancelled on a push to another branch" fail "FAIL: ui-tests: cancelled" push refs/heads/release build-image=skipped ui-tests=cancelled
+verdict "ui-tests failed on a push to main" fail "FAIL: ui-tests: failure" "${MAIN[@]}" build-image=skipped ui-tests=failure
+for j in $JOBS; do
+  [ "$j" = ui-tests ] && continue
+  verdict "$j cancelled on a push to main" fail "FAIL: $j: cancelled" "${MAIN[@]}" build-image=skipped "$j=cancelled"
+done
+verdict "ui-tests cancelled on a push to main beside a failed test-ios" fail "FAIL: test-ios: failure" "${MAIN[@]}" build-image=skipped ui-tests=cancelled test-ios=failure
+verdict "ui-tests cancelled on a push to main beside a skip the workflow didn't choose" fail "FAIL: test-mac: skipped, though" "${MAIN[@]}" build-image=skipped ui-tests=cancelled test-mac=skipped
+verdict "ui-tests cancelled on a push to main after changes failed" fail "FAIL: changes: failure" "${MAIN[@]}" build-image=skipped ui-tests=cancelled changes=failure
+verdict "ui-tests cancelled in a run for an event it has no rules for" fail "the event 'schedule' is one this script has no rules for" schedule refs/heads/main ui-tests=cancelled
+
+# What it doesn't know.
+verdict "a result it doesn't know" fail "FAIL: apple-project: neutral" "${PR[@]}" ui-tests=skipped apple-project=neutral
+verdict "a result that isn't a plain word" fail "FAIL: actions-pinned: ?" "${PR[@]}" ui-tests=skipped "actions-pinned=success x"
+verdict "a job missing from the needs context" fail "FAIL: test-mac: not among the jobs ci-complete waited for" "${PR[@]}" ui-tests=skipped drop:test-mac
+verdict "a job it has no rule for" fail "FAIL: lint: a job this script has no rule for" "${PR[@]}" ui-tests=skipped add:lint
+verdict "an event it has no rules for" fail "the event 'workflow_dispatch' is one this script has no rules for" workflow_dispatch refs/heads/main ui-tests=skipped
+
+code=0
+"$CI_COMPLETE" pull_request refs/pull/1/merge <<<'["changes"]' >"$tmp/out" 2>&1 || code=$?
+if [ "$code" != 1 ] || ! grep -qF "isn't a JSON object of jobs" "$tmp/out"; then
+  fail "an array for the needs context: exited $code: $(cat "$tmp/out")"
+fi
+pass "a needs context that isn't an object: ci-complete fails"
+code=0
+"$CI_COMPLETE" pull_request refs/pull/1/merge <<<'not json' >"$tmp/out" 2>&1 || code=$?
+[ "$code" = 1 ] || fail "a needs context that isn't JSON: exited $code: $(cat "$tmp/out")"
+pass "a needs context that isn't JSON: ci-complete fails"
+
+# The list (decision 0172): ci.yml's jobs, ci-complete's needs and JOBS name the same jobs.
+"$CI_COMPLETE" --check-list "$CI_YML" >"$tmp/out" 2>&1 || fail "the list check fails on ci.yml as it is: $(cat "$tmp/out")"
+pass "ci.yml as it is: $(cat "$tmp/out")"
+
+# list_fails NAME LINE: the list check fails on $tmp/ci.yml, printing LINE.
+list_fails() {
+  local code=0
+  "$CI_COMPLETE" --check-list "$tmp/ci.yml" >"$tmp/out" 2>&1 || code=$?
+  [ "$code" = 1 ] || fail "$1: the list check exited $code, want 1: $(cat "$tmp/out")"
+  grep -qF -- "$2" "$tmp/out" || fail "$1: the list check didn't print '$2': $(cat "$tmp/out")"
+  pass "$1: the list check fails: $(head -1 "$tmp/out")"
+}
+
+# A job added to ci.yml and nowhere else, before ci-complete.
+awk '/^  ci-complete:/ { print "  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo lint\n" } { print }' "$CI_YML" >"$tmp/ci.yml"
+list_fails "a copy of ci.yml with a job added" "lint is a job in $tmp/ci.yml but not in ci-complete's needs"
+grep -qF "lint is a job in $tmp/ci.yml but not in JOBS in scripts/ci-complete" "$tmp/out" ||
+  fail "a copy of ci.yml with a job added: didn't say JOBS lacks it: $(cat "$tmp/out")"
+
+# The same job added after ci-complete, at the end of the file.
+{ cat "$CI_YML"; printf '\n  lint:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo lint\n'; } >"$tmp/ci.yml"
+list_fails "a copy of ci.yml with a job added at the end" "lint is a job in $tmp/ci.yml but not in ci-complete's needs"
+
+# A job taken out of ci-complete's needs.
+grep -vx '      - test-mac' "$CI_YML" >"$tmp/ci.yml"
+list_fails "a copy of ci.yml whose ci-complete doesn't wait for test-mac" "test-mac is a job in $tmp/ci.yml but not in ci-complete's needs"
+
+# A job named in the needs that ci.yml doesn't have.
+awk '{ print } /^      - git-lfs$/ { print "      - lint" }' "$CI_YML" >"$tmp/ci.yml"
+list_fails "a copy of ci.yml whose ci-complete waits for a job that isn't there" "ci-complete's needs name lint, which is no job in $tmp/ci.yml"
+
+# ci-complete's if, which must be always(): with !cancelled() a cancelled run could leave it skipped, which passes.
+sed 's/^    if: \${{ always() }}$/    if: ${{ !cancelled() }}/' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy with another if is unchanged: ci-complete's if line isn't the one this test expects"
+list_fails "a copy of ci.yml whose ci-complete runs only if the run wasn't cancelled" "ci-complete's if in $tmp/ci.yml is '\${{ !cancelled() }}'"
+
+# needs on one line, which the check doesn't read.
+awk '/^  ci-complete:/ { c = 1 } c && /^    needs:$/ { print "    needs: [ changes ]"; skip = 1; next }
+  skip && /^      - / { next } { skip = 0; print }' "$CI_YML" >"$tmp/ci.yml"
+list_fails "a copy of ci.yml with ci-complete's needs on one line" "ci-complete's needs in $tmp/ci.yml isn't a block list"
+
+# A job key it can't read.
+sed 's/^  git-lfs:$/  "git-lfs":/' "$CI_YML" >"$tmp/ci.yml"
+list_fails "a copy of ci.yml with a quoted job key" "has a line at a job's indent that isn't a plain job key"
+
+# The accepted cancel stays narrow (decision 0172): GitHub also reports a job that reaches its timeout-minutes as
+# cancelled, as ci.yml's ui-tests on main was in job 161203311069 (45 minutes, 2026-12-27). So the UI run must stop
+# itself first: scripts/test-ios --ui-only's own limit, which fails its step with exit 124, has to end at least
+# UI_LIMIT_MARGIN seconds before the ui-tests job's limit. 240 s holds the steps before it (26 s at most in the jobs
+# measured), the stop itself (a sample of up to 60 s, then 30 s from SIGTERM to SIGKILL) and the clean-up after.
+UI_LIMIT_MARGIN=240
+# ui_limit_check CI_FILE TEST_IOS_FILE: prints the two limits and exits 0 when the margin holds, 1 naming the problem.
+ui_limit_check() {
+  local job_minutes script_limit
+  job_minutes=$(grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inui = 0; next }
+    injobs && /^  [^[:space:]]/ { inui = ($0 ~ /^  ui-tests:[[:space:]]*$/); next }
+    inui && /^    timeout-minutes:/ { v = $0; sub(/^    timeout-minutes:[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); print v }')
+  case "$job_minutes" in
+    "" | *[!0-9]*) echo "ui-tests in $1 has no timeout-minutes this check can read: '$job_minutes'"; return 1 ;;
+  esac
+  grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inui = 0; next }
+    injobs && /^  [^[:space:]]/ { inui = ($0 ~ /^  ui-tests:[[:space:]]*$/); next }
+    inui' | grep -qE '^[[:space:]]+run: scripts/test-ios --ui-only[[:space:]]*$' \
+    || { echo "ui-tests in $1 doesn't run 'scripts/test-ios --ui-only', so its limit can't be read"; return 1; }
+  # A limit set in the workflow would replace the script's default, and this check reads only the default.
+  if grep -q 'PILLAR_TEST_IOS_TIME_LIMIT' "$1"; then
+    echo "$1 sets PILLAR_TEST_IOS_TIME_LIMIT, which this check doesn't read"; return 1
+  fi
+  # shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+  script_limit=$(sed -n 's/^\[ "\$UNIT" = 1 \] || DEFAULT_TIME_LIMIT=\([0-9][0-9]*\)$/\1/p' "$2")
+  [ -n "$script_limit" ] && [ "$script_limit" -gt 0 ] \
+    || { echo "$2 has no --ui-only time limit this check can read"; return 1; }
+  if [ $((job_minutes * 60 - script_limit)) -lt "$UI_LIMIT_MARGIN" ]; then
+    echo "--ui-only's own limit of $script_limit s ends $((job_minutes * 60 - script_limit)) s before ui-tests' timeout-minutes of $job_minutes, under $UI_LIMIT_MARGIN s: a hung UI run would end cancelled, which ci-complete accepts on main"
+    return 1
+  fi
+  echo "--ui-only stops itself at $script_limit s, $((job_minutes * 60 - script_limit)) s before ui-tests' $job_minutes minutes"
+}
+TEST_IOS="$ROOT/scripts/test-ios"
+ui_limit_check "$CI_YML" "$TEST_IOS" >"$tmp/out" || fail "the UI run's limit against ui-tests' job limit: $(cat "$tmp/out")"
+pass "ci.yml and scripts/test-ios as they are: $(cat "$tmp/out")"
+# ui_limit_fails NAME LINE: the check fails on $tmp/ci.yml and $tmp/test-ios, printing LINE.
+ui_limit_fails() {
+  ! ui_limit_check "$tmp/ci.yml" "$tmp/test-ios" >"$tmp/out" || fail "$1: the limit check passed: $(cat "$tmp/out")"
+  grep -qF -- "$2" "$tmp/out" || fail "$1: the limit check didn't print '$2': $(cat "$tmp/out")"
+  pass "$1: the limit check fails: $(cat "$tmp/out")"
+}
+cp "$TEST_IOS" "$tmp/test-ios"
+awk '/^  ui-tests:/ { u = 1 } /^  test-scripts:/ { u = 0 } u && /^    timeout-minutes:/ { print "    timeout-minutes: 43"; next } { print }' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy with a shorter ui-tests limit is unchanged"
+ui_limit_fails "a copy of ci.yml with ui-tests' limit at 43 minutes" "under $UI_LIMIT_MARGIN s"
+cp "$CI_YML" "$tmp/ci.yml"
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^\(\[ "\$UNIT" = 1 \] || DEFAULT_TIME_LIMIT=\)[0-9]*$/\12600/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a longer limit is unchanged"
+ui_limit_fails "a copy of scripts/test-ios with --ui-only's limit at 2600 s" "under $UI_LIMIT_MARGIN s"
+cp "$TEST_IOS" "$tmp/test-ios"
+awk '{ print } /^        run: scripts\/test-ios --ui-only$/ { print "        env:\n          PILLAR_TEST_IOS_TIME_LIMIT: 2700" }' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy that sets the limit in ci.yml is unchanged"
+ui_limit_fails "a copy of ci.yml that sets PILLAR_TEST_IOS_TIME_LIMIT for the UI run" "sets PILLAR_TEST_IOS_TIME_LIMIT"
+sed 's|^        run: scripts/test-ios --ui-only$|        run: scripts/test-ios|' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy whose ui-tests runs another command is unchanged"
+ui_limit_fails "a copy of ci.yml whose ui-tests doesn't run --ui-only" "doesn't run 'scripts/test-ios --ui-only'"
