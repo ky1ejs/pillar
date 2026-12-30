@@ -1470,15 +1470,20 @@ struct MailWebPageTests {
     /// content process, about 0.8 s, and a load into this one about 10 ms, so the suite keeps one page of each kind and
     /// resets it before each test takes it (`MailWebPage.resetForNextTest()`, tested by
     /// `aSharedPageIsResetForTheNextTest`). A page the reset can't bring back to that state, still loading, with no
-    /// content process or another delegate, is dropped for a new one. The page isn't in a window: show it as a new one.
+    /// content process or another delegate, is dropped for a new one, with a line in the test log saying why, since each
+    /// drop costs a new view's time again. The page isn't in a window: show it as a new one.
     private static func page(_ kind: SharedPage) async throws -> MailWebPage {
         if let page = sharedPages[kind] {
             page.webView.removeFromSuperview()
             page.webView.frame = CGRect(x: 0, y: 0, width: 320, height: 1)
-            if (try? await page.resetForNextTest()) != nil, await page.settles(), !page.webView.isLoading,
-               page.webView.processID > 0, page.webView.navigationDelegate === page {
-                return page
-            }
+            var dropped: String?
+            do { try await page.resetForNextTest() } catch { dropped = "its reset threw \(error)" }
+            if dropped == nil, !(await page.settles()) { dropped = "it never settled" }
+            if dropped == nil, page.webView.isLoading { dropped = "it was still loading" }
+            if dropped == nil, page.webView.processID <= 0 { dropped = "it had no content process" }
+            if dropped == nil, page.webView.navigationDelegate !== page { dropped = "its view had another delegate" }
+            guard let dropped else { return page }
+            print("MailWebPageTests: the shared \(kind) page was dropped for a new one: \(dropped)")
             sharedPages[kind] = nil
         }
         let page = switch kind {
@@ -1488,10 +1493,6 @@ struct MailWebPageTests {
         sharedPages[kind] = page
         return page
     }
-
-    /// The ordinary web view `reference(_:in:)` lays markup out in, shared as the pages are: a layout to compare with,
-    /// emptied and given a new document for each.
-    private static var referenceView: (view: WKWebView, loads: NavigationEnds)?
 
     /// Every way a mail can name a remote resource, each over http and https, at the listener. The image kinds are
     /// over http only unless `httpsImages`, since a mail's https images now load (FR-25, decision 0063).
@@ -1602,26 +1603,19 @@ extension MailWebPageTests {
     }
 
     /// The same markup in an ordinary web view, which lays it out as Safari does: no policy, no app style.
-    /// One view for the suite, emptied before each load (`referenceView`).
+    ///
+    /// A new view each time, not a shared one (decision 0183): a view that has shown a page lays the next one out from
+    /// what it showed before, whatever is emptied. Reused, it laid a mail with no viewport tag out in a 1560 by 244
+    /// viewport, with its paragraphs 964 wide and 27 tall, or in a 78 by 12 one, with them 6 points further left and 8
+    /// higher, where a new view lays them out 374 wide and 20 tall at 8 from the left and 50 from the top, before it has
+    /// a viewport at all (PILLAR-401's review). The wait is on this load's own end.
     private static func reference(_ html: String, in host: Host) async throws -> Layout {
-        let (webView, loads) = referenceView ?? {
-            let configuration = WKWebViewConfiguration()
-            configuration.websiteDataStore = .nonPersistent()
-            let view = WKWebView(frame: .zero, configuration: configuration)
-            let loads = NavigationEnds()
-            view.navigationDelegate = loads
-            return (view, loads)
-        }()
-        referenceView = (webView, loads)
-        webView.removeFromSuperview()
-        webView.stopLoading()
-        await webView.configuration.websiteDataStore.removeData(
-            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        webView.frame = .zero
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let loads = NavigationEnds()
+        webView.navigationDelegate = loads
         host.show(webView)
-        // This load's own end: the view's `isLoading` can still be false from the last one when the wait starts. Ends
-        // from before are dropped, since a navigation that is gone can share its identifier with a new one.
-        loads.ended = []
         let navigation = try #require(webView.loadHTMLString(html, baseURL: nil))
         try #require(await eventually { loads.ended.contains(ObjectIdentifier(navigation)) }, "The reference never loaded")
         return try await layout(of: webView)
@@ -1841,9 +1835,11 @@ extension MailWebPageTests {
 
     /// Decision 0183: a shared page that a test left in a bad state comes to the next test as a new page would. The test
     /// leaves it zoomed out on a wide mail in a narrow view, with a load still under way on an image that never answers,
-    /// the image check off, a cookie in its data store, a mark in its document, a reader's zoom and scroll, and each
-    /// callback set to record an issue if it is called again. Taken again, it is the same page with none of that left,
-    /// and a mail loaded into it measures, fits and lays out as in a new page: the next test's result is the same.
+    /// the image check off, a cookie in its data store, a mark in its document, a reader's zoom and scroll, an owner, kept
+    /// as `KeptMailPages` keeps a page, and each callback set to record an issue if it is called again. Taken again, it
+    /// is the same page with none of that left, and a mail loaded into it measures, fits and lays out as in a new page,
+    /// with the same heights reported before its load (none) and the same height and zoom once the view narrows: the next
+    /// test's result is the same.
     @Test func aSharedPageIsResetForTheNextTest() async throws {
         let silent = try await PixelListener(answers: false)
         defer { silent.stop() }
@@ -1863,6 +1859,9 @@ extension MailWebPageTests {
         #expect(await page.shows("Left"), "The mail left behind never showed")
         #expect(await eventually { page.webView.pageZoom < 1 }, "The wide mail wasn't zoomed out")
         #expect(page.webView.isLoading, "The image answered, so no load was left under way")
+        // Kept as `KeptMailPages` keeps a page no view shows: it measures nothing at a new width while kept.
+        page.owner = host
+        page.beginKeeping(onLost: { Issue.record("A kept page's loss reached the last test's callback") })
         page.checksRemoteImages = false
         page.onHeight = { _ in Issue.record("A height reached the last test's callback") }
         page.onGiveUp = { Issue.record("A give-up reached the last test's callback") }
@@ -1883,12 +1882,14 @@ extension MailWebPageTests {
         // The load left under way ends with the reset's own.
         #expect(await eventually { leftLoad.count == 1 }, "The load left behind never ended")
         #expect(page.onHeight == nil && page.onGiveUp == nil && page.onContentProcessEnd == nil)
+        #expect(page.owner == nil)
         #expect(page.checksRemoteImages)
         #expect(!page.webView.isLoading)
         #expect(!page.isMeasuring)
         #expect(page.height == nil)
         #expect(page.webView.pageZoom == 1)
         #expect(page.webView.superview == nil)
+        #expect(page.webView.frame == CGRect(x: 0, y: 0, width: 320, height: 1), "Frame \(page.webView.frame)")
         #expect(await cookies.allCookies().isEmpty, "The cookie was left in the data store")
         #expect(try await page.evaluate("String(document.getElementById('left'))") == "null")
         #if os(iOS)
@@ -1898,6 +1899,7 @@ extension MailWebPageTests {
         // The same mail in the reset page and in a new one, shown and measured as `MailWebView` does.
         let mail = #"<html><head><meta name="viewport" content="width=600"></head><body>"# + wide
             + (1...10).map { "<p>Paragraph \($0) of a newsletter.</p>" }.joined() + "</body></html>"
+        // Also every height the callback gets before the mail's own load, and the page measured again at a new width.
         func opened(_ page: MailWebPage) async throws -> [String] {
             let heights = Heights()
             page.onHeight = { height in
@@ -1905,6 +1907,17 @@ extension MailWebPageTests {
                 page.webView.frame.size.height = height
             }
             host.show(page.webView)
+            // The view has just widened from 320 to 390. Once WebKit has laid the reset page's blank document out at
+            // the new width (its content size, on iOS), any measurement that starts is under way. On the Mac the new
+            // frame starts it at once. A new page has no document to lay out, and measures nothing before its load.
+            #if os(iOS)
+            if page === again {
+                #expect(await eventually { page.webView.scrollView.contentSize.width == page.webView.bounds.width },
+                        "The blank document was never laid out at the view's width")
+            }
+            #endif
+            #expect(await page.settles(), "The page never settled before its load")
+            let beforeLoad = heights.all
             try await page.load(mail)
             #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
             #expect(await page.settles(), "The page never settled")
@@ -1918,6 +1931,12 @@ extension MailWebPageTests {
             #if os(iOS)
             state.append("scale \(page.webView.scrollView.zoomScale), offset \(page.webView.scrollView.contentOffset)")
             #endif
+            state.append("heights before the load \(beforeLoad)")
+            let measured = heights.all.count
+            page.webView.frame.size.width = 300
+            #expect(await eventually { heights.all.count > measured }, "The page wasn't measured again at 300 wide")
+            #expect(await page.settles(), "The page never settled at 300 wide")
+            state.append("at 300 wide: height \(heights.last), zoom \(String(format: "%.3f", page.webView.pageZoom))")
             page.webView.removeFromSuperview()
             return state
         }
