@@ -1,8 +1,9 @@
+import Compression
 import CoreGraphics
 import Foundation
 
 /// The logo a company publishes for mail apps, an SVG file from any host, read by the app itself (decisions 0135,
-/// 0156 and 0180). It takes a short list of elements, attributes and path commands, and refuses the whole file for
+/// 0156, 0180 and 0183). It takes a short list of elements, attributes and path commands, and refuses the whole file for
 /// anything else, so nothing in one can run, load or name another file. Every cost a file can cause has a bound here.
 struct CompanyLogoFile {
     /// The drawing's width and height in pixels, whatever size the file claims.
@@ -35,11 +36,18 @@ struct CompanyLogoFile {
     /// edges.
     private static let scale = 4
     private static let canvasSide = side * scale
+    /// The most stops one gradient may have. A search among them looks at 8 at most.
+    static let stopLimit = 128
+    /// What a gradient, and a stroke, count as among the file's lines, since either adds to a row's work. A row looks at each
+    /// line once. For a gradient it looks at up to 8 stops for each pixel, and works out where the pixel is, which takes about
+    /// as long. For a stroke it writes the pixels of the stroke and of the layer it may need.
+    static let gradientLines = 16 * canvasSide, strokeLines = 3 * canvasSide
 
     /// What is drawn, in order.
     private let steps: [Step]
     /// What the shapes are cut by, each after the one around it.
     private let clips: [Clip]
+    private let gradients: [Gradient]
     /// What the reading left of the limit, for the drawing.
     private let workLeft: Duration
 
@@ -48,13 +56,19 @@ struct CompanyLogoFile {
 
     /// One filled outline, in the canvas's pixels.
     private struct Shape {
-        let lines: [Line], color: Pixel, isEvenOdd: Bool
+        let lines: [Line]
+        /// With a gradient, white: only its opacity counts.
+        let color: Pixel
+        /// In `gradients`.
+        let gradient: Int?
+        let isEvenOdd: Bool
         /// The innermost of the clips it is within, in `clips`.
         let clip: Int?
         let top: Int, bottom: Int
 
-        init(lines: [Line], color: Pixel, isEvenOdd: Bool, clip: Int?) {
-            (self.lines, self.color, self.isEvenOdd, self.clip) = (lines, color, isEvenOdd, clip)
+        init(lines: [Line], color: Pixel, gradient: Int? = nil, isEvenOdd: Bool, clip: Int?) {
+            (self.lines, self.color, self.gradient) = (lines, color, gradient)
+            (self.isEvenOdd, self.clip) = (isEvenOdd, clip)
             top = lines.map(\.top).min() ?? 0
             bottom = lines.map(\.bottom).max() ?? 0
         }
@@ -78,6 +92,71 @@ struct CompanyLogoFile {
         }
     }
 
+    /// The colours of a gradient, for each pixel.
+    private struct Gradient {
+        enum Spread { case pad, reflect, `repeat` }
+        struct Stop {
+            /// From 0 to 1, and no less than the one before.
+            let offset: Double
+            /// Not multiplied by its opacity, the last part: the four change between stops each on their own.
+            let color: Pixel
+        }
+
+        /// At least one.
+        let stops: [Stop]
+        let spread: Spread
+        /// From the canvas to where a linear gradient goes from 0 to 1 along `x`, and a radial one is the circle of radius 1
+        /// around 0, 0.
+        let toUnits: Map
+        /// Where a radial gradient starts from, inside its circle. Nil for a linear one.
+        let focus: (x: Double, y: Double)?
+
+        /// Puts the colours of `columns` of `row` over the pixels of `layer`, faded by `opacity`.
+        func paint(_ row: Int, _ columns: Range<Int>, on layer: UnsafeMutablePointer<Pixel>, opacity: Float) {
+            // Counted one by one, as in `fill`.
+            var looks = 0
+            defer { CompanyLogoFile.count(columns.count + looks) }
+            stops.withUnsafeBufferPointer { stops in
+                for column in columns {
+                    let place = place(Double(column) + 0.5, Double(row) + 0.5)
+                    // How many stops are at or before it.
+                    var low = 0, high = stops.count
+                    while low < high {
+                        looks &+= 1
+                        let middle = (low + high) / 2
+                        if stops[middle].offset <= place { low = middle + 1 } else { high = middle }
+                    }
+                    var color = stops[max(low - 1, 0)].color
+                    if low > 0, low < stops.count {
+                        let from = stops[low - 1].offset, part = (place - from) / (stops[low].offset - from)
+                        color += (stops[low].color - color) * Float(part)
+                    }
+                    let shown = color.w * opacity
+                    color *= shown
+                    color.w = shown
+                    layer[column] = color + layer[column] * (1 - shown)
+                }
+            }
+        }
+
+        /// How far along the gradient a point of the canvas is: from 0 to 1, or for `pad` also outside them.
+        private func place(_ x: Double, _ y: Double) -> Double {
+            let point = toUnits.unchecked(x, y)
+            var place = point.x
+            if let focus {
+                // On the way from the focus through the point to the circle.
+                let (x, y) = (point.x - focus.x, point.y - focus.y), along = x * focus.x + y * focus.y
+                let room = 1 - focus.x * focus.x - focus.y * focus.y
+                place = (along + (along * along + room * (x * x + y * y)).squareRoot()) / room
+            }
+            return switch spread {
+            case .pad: place
+            case .repeat: place - place.rounded(.down)
+            case .reflect: abs(place - 2 * (place / 2).rounded())
+            }
+        }
+    }
+
     /// `opacity` on a group applies to the group drawn as a whole, so what overlaps in it doesn't show through. Its
     /// shapes are drawn on a layer of their own, which is then put on the one below.
     private enum Step {
@@ -87,8 +166,8 @@ struct CompanyLogoFile {
         func faded(_ opacity: Float) -> Step {
             switch self {
             case .shape(let shape):
-                .shape(Shape(lines: shape.lines, color: shape.color * opacity, isEvenOdd: shape.isEvenOdd,
-                             clip: shape.clip))
+                .shape(Shape(lines: shape.lines, color: shape.color * opacity, gradient: shape.gradient,
+                             isEvenOdd: shape.isEvenOdd, clip: shape.clip))
             case .beginLayer: self
             case .endLayer(let own): .endLayer(opacity: own * opacity)
             }
@@ -134,14 +213,46 @@ struct CompanyLogoFile {
     /// for `image`. All of it runs on the caller's thread, the system's parser included.
     init?(_ data: Data, timeLimit: Duration = timeLimit) {
         let work = Work(limit: timeLimit)
-        guard let markup = Self.markup(data) else { return nil }
+        guard let data = Self.unpacked(data), let markup = Self.markup(data) else { return nil }
         let elements = Elements(work: work)
         let parser = XMLParser(data: markup)
         // Already the default. `markup` has refused every way to declare an entity too.
         parser.shouldResolveExternalEntities = false
         parser.delegate = elements
-        guard parser.parse(), !elements.isRefused, let clips = elements.clips() else { return nil }
-        (steps, self.clips, workLeft) = (elements.steps, clips, work.left)
+        guard parser.parse(), !elements.isRefused, let clips = elements.clips(),
+              let gradients = elements.gradients() else { return nil }
+        (steps, self.clips, self.gradients, workLeft) = (elements.steps, clips, gradients, work.left)
+    }
+
+    /// What a gzip file holds, or `data` itself if it isn't one. Nil if that is more than `byteLimit`, past which no more than one
+    /// byte is unpacked, or not as long as the file says.
+    private static func unpacked(_ data: Data) -> Data? {
+        guard data.starts(with: [0x1F, 0x8B]) else { return data }
+        guard data.count <= byteLimit else { return nil }
+        let bytes = [UInt8](data)
+        // Ten bytes, then what the flags say there is, the packed bytes, their checksum and their length once unpacked.
+        guard bytes.count > 18, bytes[2] == 8, bytes[3] < 0x20 else { return nil }
+        var start = 10
+        if bytes[3] & 4 != 0 { start += 2 + Int(bytes[10]) + Int(bytes[11]) << 8 }
+        // A name and a comment, each up to a zero.
+        for flag in [8, 16] as [UInt8] where bytes[3] & flag != 0 {
+            guard let end = bytes.dropFirst(start).firstIndex(of: 0) else { return nil }
+            start = end + 1
+        }
+        if bytes[3] & 2 != 0 { start += 2 }
+        let end = bytes.count - 8
+        guard start < end else { return nil }
+        let length = bytes[(end + 4)...].reversed().reduce(0) { $0 << 8 | Int($1) }
+        guard length <= byteLimit else { return nil }
+        let unpacked = [UInt8](unsafeUninitializedCapacity: byteLimit + 1) { buffer, count in
+            count = bytes[start..<end].withUnsafeBufferPointer { packed in
+                guard let from = packed.baseAddress, let to = buffer.baseAddress else { return 0 }
+                return compression_decode_buffer(to, buffer.count, from, packed.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        // Cut short, damaged or with more after it, the lengths differ. The checksum isn't read: what it would catch is still only
+        // a file the rest of the reader judges.
+        return unpacked.count == length ? Data(unpacked) : nil
     }
 
     /// The file without its byte order mark and XML declaration, so that the system's parser sees only elements, text
@@ -275,7 +386,11 @@ struct CompanyLogoFile {
                 crossings.columns[word] &= crossings.columns[word] - 1
                 if shape.isEvenOdd ? !winding.isMultiple(of: 2) : winding != 0 {
                     let painted = (start..<column).clamped(to: columns)
-                    Self.paint(shape.color, at: layer + painted.lowerBound, count: painted.count)
+                    if let gradient = shape.gradient {
+                        gradients[gradient].paint(row, painted, on: layer, opacity: shape.color.w)
+                    } else {
+                        Self.paint(shape.color, at: layer + painted.lowerBound, count: painted.count)
+                    }
                 }
                 winding += crossings.turns[column]
                 crossings.turns[column] = 0
@@ -321,6 +436,7 @@ struct CompanyLogoFile {
         private enum Target {
             /// A `clipPath`, by the corners of its rectangle, where the root alone puts them.
             case clip([CGPoint])
+            case gradient(GradientElement)
             /// Anything else, or more than one element.
             case other
         }
@@ -329,7 +445,16 @@ struct CompanyLogoFile {
         /// Each `clip-path`, in the order of the file: the bytes of the `id` it names, where its element's units are, and the
         /// one around it. What it names may come later in the file.
         private var clipUses: [(id: [UInt8], map: Map, outer: Int?)] = []
+        /// Each fill that names a gradient: the bytes of the `id`, where its shape's units are, and the box around the shape in
+        /// them. What it names may come later in the file.
+        private var gradientUses: [(id: [UInt8], map: Map, box: CGRect)] = []
+        /// The `id` in every reference to a gradient, also one that colours nothing.
+        private var gradientNames: [[UInt8]] = []
+        /// The gradient whose stops are being read.
+        private var gradient: GradientElement?
         private var rootMap: Map?
+        /// The width and height of the root's `viewBox`.
+        private var rootSize = (width: 0.0, height: 0.0)
 
         /// The elements open now, outermost first.
         private var open: [Element] = []
@@ -339,15 +464,39 @@ struct CompanyLogoFile {
         /// The corners of the last outline read, if it is one rectangle.
         private var lastCorners: [CGPoint]?
 
+        /// What an element says of a gradient. Nil, or not there, for what it leaves to `source` or to SVG's defaults.
+        private struct GradientElement {
+            let isRadial: Bool
+            /// Whether its numbers are the shape's units, not parts of the box around it.
+            var isInUnits: Bool?
+            var transform: Map?
+            var spread: Gradient.Spread?
+            var lengths: [String: Length] = [:]
+            var stops: [Gradient.Stop] = []
+            /// The `id` of the gradient it takes the rest from.
+            var source: [UInt8]?
+        }
+
+        private struct Length {
+            /// From 0 to 1 for a percentage.
+            let value: Double
+            let isPart: Bool
+        }
+
+        private enum Paint { case none, color(SIMD3<Float>), gradient([UInt8]) }
+
         /// An open element, with what its children inherit.
         private struct Element {
-            enum Kind { case container, clipPath, shape, text }
+            enum Kind { case container, clipPath, gradient, shape, text }
             var kind = Kind.container
             var isDrawn = true
             /// Where its units are on the canvas. Nil outside the root.
             var map: Map?
+            var fill = Paint.color(.zero)
             /// Red, green and blue. Nil for `none`.
-            var color: SIMD3<Float>? = .zero
+            var stroke: SIMD3<Float>?
+            var strokeWidth = 1.0, strokeOpacity: Float = 1
+            var isMitred = true, miterLimit = 4.0, isDashed = false
             var fillOpacity: Float = 1
             var isEvenOdd = false
             /// The innermost clip, in `clipUses`.
@@ -356,13 +505,19 @@ struct CompanyLogoFile {
             var opacity: Float = 1
             /// Where its steps begin, and how many shapes and layers they are, not counting those within a layer.
             var start = 0, drawn = 0
-            /// The `id` of a `clipPath`, and the corners of its rectangle.
+            /// The `id` of a `clipPath` or a gradient, and the corners of a clip's rectangle.
             var id: [UInt8]?, corners: [CGPoint]?
         }
 
         private static let shapes: Set = ["path", "polygon", "rect", "circle", "ellipse"]
         private static let common: Set = ["id", "class", "xml:space"]
-        private static let paint: Set = ["fill", "fill-rule", "fill-opacity", "opacity"]
+        private static let paint: Set = [
+            "fill", "fill-rule", "fill-opacity", "opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin",
+            "stroke-linecap", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
+        ]
+        private static let gradient: Set = ["gradientUnits", "gradientTransform", "spreadMethod", "href", "xlink:href"]
+        /// Where a gradient lies.
+        private static let linear: Set = ["x1", "y1", "x2", "y2"], radial: Set = ["cx", "cy", "r", "fx", "fy"]
         private static let placed = paint.union(["transform", "clip-path"])
         /// Every element taken, with the attributes it may have besides `common`.
         private static let attributes: [String: Set<String>] = [
@@ -372,6 +527,8 @@ struct CompanyLogoFile {
             "g": placed, "defs": [], "clipPath": ["clipPathUnits"], "title": [], "desc": [],
             "path": placed.union(["d"]), "polygon": placed.union(["points"]),
             "rect": placed.union(["x", "y", "width", "height"]),
+            "linearGradient": gradient.union(linear), "radialGradient": gradient.union(radial),
+            "stop": ["offset", "stop-color", "stop-opacity"],
             "circle": placed.union(["cx", "cy", "r"]), "ellipse": placed.union(["cx", "cy", "rx", "ry"]),
         ]
 
@@ -398,6 +555,13 @@ struct CompanyLogoFile {
                     return parser.abortParsing()
                 }
                 if let id = element.id { setTarget(id, .clip(corners)) }
+            }
+            if element.kind == .gradient, let gradient {
+                guard !gradient.stops.isEmpty || gradient.source != nil else {
+                    isRefused = true
+                    return parser.abortParsing()
+                }
+                if let id = element.id { setTarget(id, .gradient(gradient)) }
             }
             guard element.kind == .container else { return }
             var drawn = element.drawn
@@ -433,13 +597,80 @@ struct CompanyLogoFile {
             return clips
         }
 
+        /// The gradients of the file's fills, once it is read. Nil if a reference names anything but a single gradient, or one is
+        /// where rounding would show.
+        func gradients() -> [Gradient]? {
+            for id in gradientNames {
+                guard case .gradient? = targets[id] else { return nil }
+            }
+            var gradients: [Gradient] = []
+            for use in gradientUses {
+                guard !work.isOver, case .gradient(let own)? = targets[use.id],
+                      let gradient = gradient(own, use.map, use.box) else { return nil }
+                gradients.append(gradient)
+            }
+            return gradients
+        }
+
+        /// `own` as it colours a shape with `box` around it, in units that `map` puts on the canvas.
+        private func gradient(_ own: GradientElement, _ map: Map, _ box: CGRect) -> Gradient? {
+            var source: GradientElement?
+            if let id = own.source {
+                // One step only, so there is no ring.
+                guard case .gradient(let named)? = targets[id], named.source == nil else { return nil }
+                source = named
+            }
+            let stops = own.stops.isEmpty ? source?.stops ?? [] : own.stops
+            guard let last = stops.last else { return nil }
+            let isInUnits = own.isInUnits ?? source?.isInUnits ?? false
+            // The box's sides are 1 each.
+            let whole = isInUnits ? rootSize : (width: 1, height: 1)
+            func length(_ name: String, of whole: Double) -> Double? {
+                let length = own.lengths[name] ?? (source?.isRadial == own.isRadial ? source?.lengths[name] : nil)
+                return length.map { $0.isPart ? $0.value * whole : $0.value }
+            }
+            func solid(_ color: Pixel) -> Gradient {
+                Gradient(stops: [.init(offset: 0, color: color)], spread: .pad, toUnits: Map(), focus: nil)
+            }
+
+            let units: Map, focus: (x: Double, y: Double)?
+            if own.isRadial {
+                let x = length("cx", of: whole.width) ?? whole.width / 2, y = length("cy", of: whole.height) ?? whole.height / 2
+                let diagonal = ((whole.width * whole.width + whole.height * whole.height) / 2).squareRoot()
+                let radius = length("r", of: diagonal) ?? diagonal / 2
+                guard radius != 0 else { return solid(last.color) }
+                let point = (x: ((length("fx", of: whole.width) ?? x) - x) / radius,
+                             y: ((length("fy", of: whole.height) ?? y) - y) / radius)
+                // The versions of SVG differ on a focus that isn't inside the circle.
+                guard point.x * point.x + point.y * point.y < 0.99 else { return nil }
+                (units, focus) = (Map(radius, 0, 0, radius, x, y), point)
+            } else {
+                let (x, y) = (length("x1", of: whole.width) ?? 0, length("y1", of: whole.height) ?? 0)
+                let across = (length("x2", of: whole.width) ?? whole.width) - x, down = (length("y2", of: whole.height) ?? 0) - y
+                guard across != 0 || down != 0 else { return solid(last.color) }
+                (units, focus) = (Map(across, down, -down, across, x, y), nil)
+            }
+            var place = map
+            if !isInUnits {
+                // Too thin to see, and with a side of 0 there is no gradient.
+                guard map.length(box.width, 0) > 0.001, map.length(0, box.height) > 0.001 else { return solid(.zero) }
+                guard let boxed = place.with(Map(box.width, 0, 0, box.height, box.minX, box.minY)) else { return nil }
+                place = boxed
+            }
+            guard let turned = place.with(own.transform ?? source?.transform ?? Map()),
+                  let toUnits = turned.with(units)?.fromCanvas else { return nil }
+            return Gradient(stops: stops, spread: own.spread ?? source?.spread ?? .pad, toUnits: toUnits, focus: focus)
+        }
+
         /// The element `name` begins, its shape kept if it has one. Nil refuses the file.
         private func element(_ name: String, _ attributes: [String: String]) -> Element? {
             guard let known = Self.attributes[name]?.union(Self.common), (name == "svg") == open.isEmpty,
                   attributes.allSatisfy({ name, value in
                       // For the page's scripts, which nothing here runs.
-                      name.utf8.starts(with: "data-".utf8) || known.contains(name)
-                          && (name == "clip-path" || !value.lowercased().utf8.contains("url(".utf8))
+                      name.utf8.starts(with: "data-".utf8)
+                          // The name of a design tool's own parts. An element or attribute with that name refuses the file.
+                          || (open.isEmpty && name.utf8.starts(with: "xmlns:".utf8) || known.contains(name))
+                          && (name == "clip-path" || name == "fill" || !value.lowercased().utf8.contains("url(".utf8))
                           && (name == "id" || name == "class" || value.utf8.allSatisfy { $0 < 0x80 })
                   })
             else { return nil }
@@ -452,21 +683,31 @@ struct CompanyLogoFile {
                 // One shape, which nothing else cuts.
                 guard isText || Self.shapes.contains(name) && element.corners == nil && attributes["clip-path"] == nil
                 else { return nil }
+            case .gradient: guard isText || name == "stop" else { return nil }
             case .shape: guard isText else { return nil }
             case .text: return nil
             }
+            guard name != "stop" || element.kind == .gradient else { return nil }
             let isInClipPath = element.kind == .clipPath
+            let isGradient = name == "linearGradient" || name == "radialGradient"
             let id = attributes["id"].map { Array($0.utf8) }
-            if let id, name != "clipPath" { setTarget(id, .other) }
+            if let id, name != "clipPath", !isGradient { setTarget(id, .other) }
             (element.start, element.drawn, element.opacity) = (steps.count, 0, 1)
 
             switch attributes["fill"] {
             case nil: break
-            case "none": element.color = nil
+            case "none": element.fill = .none
             case let fill?:
-                guard let color = Self.color(fill) else { return nil }
-                element.color = color
+                if let color = Self.color(fill) {
+                    element.fill = .color(color)
+                } else if let id = Self.reference(fill) {
+                    element.fill = .gradient(id)
+                    gradientNames.append(id)
+                } else {
+                    return nil
+                }
             }
+            guard readStroke(attributes, into: &element) else { return nil }
             switch attributes["fill-rule"] {
             case nil: break
             case "nonzero": element.isEvenOdd = false
@@ -492,11 +733,16 @@ struct CompanyLogoFile {
                 element.clip = clipUses.count - 1
             }
 
+            // For a gradient, which may be a part of the box around the shape.
+            var isFilledByGradient = false
+            if case .gradient = element.fill { isFilledByGradient = element.isDrawn }
             let lines: [Line]?
+            /// A rectangle's place and size.
+            var sides: [Double]?
             switch name {
             case "svg":
-                guard let map = Self.map(attributes) else { return nil }
-                (element.map, rootMap) = (map, map)
+                guard let (map, size) = Self.map(attributes) else { return nil }
+                (element.map, rootMap, rootSize) = (map, map, size)
                 if element.opacity < 1 { steps.append(.beginLayer) }
                 return element
             case "g":
@@ -514,24 +760,43 @@ struct CompanyLogoFile {
                 element.map?.checksReach = false
                 (element.id, element.corners) = (id, nil)
                 return element
+            case "linearGradient", "radialGradient":
+                guard let gradient = gradient(isRadial: name == "radialGradient", attributes) else { return nil }
+                (element.kind, element.id, self.gradient) = (.gradient, id, gradient)
+                return element
+            case "stop":
+                guard let stop = Self.stop(attributes, after: gradient?.stops.last?.offset ?? 0),
+                      gradient?.stops.count ?? 0 < stopLimit else { return nil }
+                gradient?.stops.append(stop)
+                element.kind = .text
+                return element
             case "title", "desc":
                 element.kind = .text
                 return element
             case "rect":
                 guard let box = Self.lengths(["x", "y", "width", "height"], attributes), box[2] >= 0, box[3] >= 0
                 else { return nil }
-                lines = outline("", element.map) { $0.rect(x: box[0], y: box[1], width: box[2], height: box[3]) }
+                sides = box
+                lines = outline("", element.map, hasBox: isFilledByGradient) {
+                    $0.rect(x: box[0], y: box[1], width: box[2], height: box[3])
+                }
             case "circle":
                 guard let circle = Self.lengths(["cx", "cy", "r"], attributes), circle[2] >= 0 else { return nil }
-                lines = outline("", element.map) { $0.ellipse(x: circle[0], y: circle[1], radii: (circle[2], circle[2])) }
+                lines = outline("", element.map, hasBox: isFilledByGradient) {
+                    $0.ellipse(x: circle[0], y: circle[1], radii: (circle[2], circle[2]))
+                }
             case "ellipse":
                 // The versions of SVG differ on what one radius alone means.
                 guard (attributes["rx"] == nil) == (attributes["ry"] == nil),
                       let oval = Self.lengths(["cx", "cy", "rx", "ry"], attributes), oval[2] >= 0, oval[3] >= 0
                 else { return nil }
-                lines = outline("", element.map) { $0.ellipse(x: oval[0], y: oval[1], radii: (oval[2], oval[3])) }
-            case "polygon": lines = outline(attributes["points"] ?? "", element.map) { $0.polygon() }
-            default: lines = outline(attributes["d"] ?? "", element.map) { $0.path() }
+                lines = outline("", element.map, hasBox: isFilledByGradient) {
+                    $0.ellipse(x: oval[0], y: oval[1], radii: (oval[2], oval[3]))
+                }
+            case "polygon":
+                lines = outline(attributes["points"] ?? "", element.map, hasBox: isFilledByGradient) { $0.polygon() }
+            default:
+                lines = outline(attributes["d"] ?? "", element.map, hasBox: isFilledByGradient) { $0.path() }
             }
             guard let lines else { return nil }
             element.kind = .shape
@@ -539,14 +804,135 @@ struct CompanyLogoFile {
                 guard let corners = lastCorners else { return nil }
                 open[open.count - 1].corners = corners
             }
-            // A shape is one fill, so its own opacity is the fill's.
-            let opacity = element.fillOpacity * element.opacity
-            if element.isDrawn, let color = element.color, opacity > 0, !lines.isEmpty {
-                steps.append(.shape(Shape(lines: lines, color: Pixel(color, 1) * opacity, isEvenOdd: element.isEvenOdd,
-                                          clip: element.clip)))
+            guard element.isDrawn, element.opacity > 0 else { return element }
+            var shapes: [Shape] = []
+            func add(_ lines: [Line], _ color: SIMD3<Float>, _ opacity: Float, gradient: Int? = nil, isEvenOdd: Bool) {
+                guard !lines.isEmpty, opacity > 0 else { return }
+                shapes.append(Shape(lines: lines, color: Pixel(color, 1) * opacity, gradient: gradient, isEvenOdd: isEvenOdd,
+                                    clip: element.clip))
+            }
+            switch element.fill {
+            case .none: break
+            case .color(let color): add(lines, color, element.fillOpacity, isEvenOdd: element.isEvenOdd)
+            case .gradient(let id):
+                linesLeft -= gradientLines
+                guard linesLeft >= 0, let map = element.map, let box = lastBox else { return nil }
+                gradientUses.append((id, map, box))
+                add(lines, .one, element.fillOpacity, gradient: gradientUses.count - 1, isEvenOdd: element.isEvenOdd)
+            }
+            if let color = element.stroke, element.strokeWidth > 0, element.strokeOpacity > 0 {
+                guard let sides, let lines = strokeLines(sides, element) else { return nil }
+                add(lines, color, element.strokeOpacity, isEvenOdd: true)
+            }
+            if shapes.count > 1, element.opacity < 1 {
+                // The stroke lies over half its width of the fill, which is hidden behind it.
+                steps += [.beginLayer] + shapes.map(Step.shape) + [.endLayer(opacity: element.opacity)]
                 open[open.count - 1].drawn += 1
+            } else {
+                steps += shapes.map { .shape($0).faded(element.opacity) }
+                open[open.count - 1].drawn += shapes.count
             }
             return element
+        }
+
+        /// The outline of the stroke of a rectangle with `sides`: one larger by half the stroke's width all round, and one
+        /// smaller, if there is room for it. Nil for corners that aren't sharp, and for dashes. Any other shape's needs the
+        /// outline of a line along a path, which the reader doesn't make.
+        private func strokeLines(_ sides: [Double], _ element: Element) -> [Line]? {
+            // A corner of 90 degrees sticks out by the root of 2.
+            guard element.isMitred, element.miterLimit >= 2.0.squareRoot(), !element.isDashed else { return nil }
+            // Without both, SVG has no rectangle.
+            guard sides[2] > 0, sides[3] > 0 else { return [] }
+            linesLeft -= CompanyLogoFile.strokeLines
+            let half = element.strokeWidth / 2, (x, y, width, height) = (sides[0], sides[1], sides[2], sides[3])
+            return outline("", element.map) {
+                $0.rect(x: x - half, y: y - half, width: width + 2 * half, height: height + 2 * half)
+                    && (width <= 2 * half || height <= 2 * half
+                        || $0.rect(x: x + half, y: y + half, width: width - 2 * half, height: height - 2 * half))
+            }
+        }
+
+        /// What `attributes` say of strokes, whether or not anything is stroked. False for a value the reader doesn't know.
+        private func readStroke(_ attributes: [String: String], into element: inout Element) -> Bool {
+            if let text = attributes["stroke"] {
+                element.stroke = Self.color(text)
+                guard text == "none" || element.stroke != nil else { return false }
+            }
+            if attributes["stroke-width"] != nil {
+                guard let width = Self.lengths(["stroke-width"], attributes)?[0], width >= 0 else { return false }
+                element.strokeWidth = width
+            }
+            if let text = attributes["stroke-opacity"] {
+                guard let opacity = Self.opacity(text) else { return false }
+                element.strokeOpacity = opacity
+            }
+            if let join = attributes["stroke-linejoin"] {
+                guard ["miter", "round", "bevel"].contains(join) else { return false }
+                element.isMitred = join == "miter"
+            }
+            if let text = attributes["stroke-miterlimit"] {
+                var text = Characters(text)
+                text.skipSpaces()
+                guard let limit = text.number(), text.rest.isEmpty, limit >= 1 else { return false }
+                element.miterLimit = limit
+            }
+            // Of no effect where there are no ends.
+            guard ["butt", "round", "square", nil].contains(attributes["stroke-linecap"]) else { return false }
+            if let dashes = attributes["stroke-dasharray"] { element.isDashed = dashes != "none" }
+            return true
+        }
+
+        /// A gradient's own attributes. Nil for a value the reader doesn't know.
+        private func gradient(isRadial: Bool, _ attributes: [String: String]) -> GradientElement? {
+            var gradient = GradientElement(isRadial: isRadial)
+            switch attributes["gradientUnits"] {
+            case nil: break
+            case "objectBoundingBox": gradient.isInUnits = false
+            case "userSpaceOnUse": gradient.isInUnits = true
+            default: return nil
+            }
+            switch attributes["spreadMethod"] {
+            case nil: break
+            case "pad": gradient.spread = .pad
+            case "reflect": gradient.spread = .reflect
+            case "repeat": gradient.spread = .repeat
+            default: return nil
+            }
+            if let text = attributes["gradientTransform"] {
+                guard let map = Map().transformed(by: text, work: work) else { return nil }
+                gradient.transform = map
+            }
+            if let text = attributes["href"] ?? attributes["xlink:href"] {
+                guard attributes["href"] == nil || attributes["xlink:href"] == nil, text.utf8.first == UInt8(ascii: "#"),
+                      let id = Self.reference("url(\(text))") else { return nil }
+                gradient.source = id
+                gradientNames.append(id)
+            }
+            for name in isRadial ? Self.radial : Self.linear {
+                guard let text = attributes[name] else { continue }
+                guard let length = Self.length(text), name != "r" || length.value >= 0 else { return nil }
+                gradient.lengths[name] = length
+            }
+            return gradient
+        }
+
+        /// A stop no nearer the start than `least`, as SVG has it.
+        private static func stop(_ attributes: [String: String], after least: Double) -> Gradient.Stop? {
+            guard let offset = length(attributes["offset"] ?? "0"), let color = color(attributes["stop-color"] ?? "black"),
+                  let opacity = opacity(attributes["stop-opacity"] ?? "1") else { return nil }
+            return Gradient.Stop(offset: max(min(max(offset.value, 0), 1), least), color: Pixel(color, opacity))
+        }
+
+        /// A number, also in `px`, or a percentage.
+        private static func length(_ text: String) -> Length? {
+            var text = Characters(text)
+            text.skipSpaces()
+            guard let value = text.number() else { return nil }
+            return switch text.rest {
+            case "", "px": Length(value: value, isPart: false)
+            case "%": Length(value: value / 100, isPart: true)
+            default: nil
+            }
         }
 
         /// The bytes of the `id` that `url(#id)` names. Nil for any other way to write it, and for an `id` with a character that
@@ -562,17 +948,29 @@ struct CompanyLogoFile {
             return isPlain && !id.isEmpty ? Array(id) : nil
         }
 
-        /// The root's own checks, and where its `viewBox` puts the drawing, or its `width` and `height` if it has none.
-        private static func map(_ attributes: [String: String]) -> Map? {
+        /// The root's own checks, where its `viewBox` puts the drawing, or its `width` and `height` if it has none, and the size
+        /// of that.
+        private static func map(_ attributes: [String: String]) -> (Map, size: (width: Double, height: Double))? {
             guard attributes["xmlns"] == "http://www.w3.org/2000/svg",
                   ["http://www.w3.org/1999/xlink", nil].contains(attributes["xmlns:xlink"]),
                   // Not used, and still not to be nonsense.
                   ["x", "y", "width", "height"].allSatisfy({ attributes[$0].map(isLength) ?? true })
             else { return nil }
-            if let viewBox = attributes["viewBox"] { return Map(viewBox: viewBox) }
-            guard attributes["width"] != nil, attributes["height"] != nil,
-                  let size = lengths(["width", "height"], attributes) else { return nil }
-            return Map(x: 0, y: 0, width: size[0], height: size[1])
+            var box = [0, 0, 0, 0.0]
+            if let viewBox = attributes["viewBox"] {
+                var text = Characters(viewBox)
+                text.skipSpaces()
+                for index in box.indices {
+                    guard let number = text.number(afterSeparator: index > 0) else { return nil }
+                    box[index] = number
+                }
+                guard text.rest.isEmpty else { return nil }
+            } else {
+                guard attributes["width"] != nil, attributes["height"] != nil,
+                      let size = lengths(["width", "height"], attributes) else { return nil }
+                box = [0, 0] + size
+            }
+            return Map(x: box[0], y: box[1], width: box[2], height: box[3]).map { ($0, (box[2], box[3])) }
         }
 
         private static func isLength(_ text: String) -> Bool {
@@ -602,15 +1000,23 @@ struct CompanyLogoFile {
             return Float(min(max(value, 0), 1))
         }
 
+        /// The box around the last outline read, in its element's units, if it was asked for.
+        private var lastBox: CGRect?
+
         /// What `read` makes of `text`, its numbers and lines taken from those the file has left.
-        private func outline(_ text: String, _ map: Map?, _ read: (inout Outline) -> Bool) -> [Line]? {
+        private func outline(_ text: String, _ map: Map?, hasBox: Bool = false, _ read: (inout Outline) -> Bool) -> [Line]? {
             guard let map else { return nil }
             var outline = Outline(text: Characters(text), map: map, work: work, numbersLeft: numbersLeft,
                                   linesLeft: linesLeft)
+            if hasBox {
+                guard let toUnits = map.inverse else { return nil }
+                outline.toUnits = toUnits
+            }
             guard read(&outline) else { return nil }
-            outline.close()
+            outline.end()
             guard outline.linesLeft >= 0 else { return nil }
             (numbersLeft, linesLeft, lastCorners) = (outline.numbersLeft, outline.linesLeft, outline.corners)
+            lastBox = hasBox ? outline.box : nil
             return outline.lines
         }
 
@@ -623,6 +1029,13 @@ struct CompanyLogoFile {
 
         /// Red, green and blue from 0 to 1. Nil for any way to write a colour that the reader doesn't know.
         private static func color(_ text: String) -> SIMD3<Float>? {
+            if text.utf8.starts(with: "rgb(".utf8) {
+                var text = Characters(text)
+                // Whole numbers only, since the versions of CSS round others in their own ways.
+                guard let parts = text.function()?.values, parts.count == 3, text.rest.isEmpty,
+                      parts.allSatisfy({ (0...255).contains($0) && $0 == $0.rounded() }) else { return nil }
+                return SIMD3(Float(parts[0]), Float(parts[1]), Float(parts[2])) / 255
+            }
             var digits: Substring
             if let known = colors[text] {
                 digits = known[...]
@@ -673,14 +1086,8 @@ struct CompanyLogoFile {
         /// False only for points that are checked once they are placed for good, and not drawn before.
         var checksReach = true
 
-        init?(viewBox text: String) {
-            var text = Characters(text)
-            text.skipSpaces()
-            guard let x = text.number(), let y = text.number(afterSeparator: true),
-                  let width = text.number(afterSeparator: true), let height = text.number(afterSeparator: true),
-                  text.rest.isEmpty else { return nil }
-            self.init(x: x, y: y, width: width, height: height)
-        }
+        /// Changes nothing.
+        init() {}
 
         /// Puts that part of the drawing in the middle of the canvas, as large as fits.
         init?(x: Double, y: Double, width: Double, height: Double) {
@@ -693,19 +1100,38 @@ struct CompanyLogoFile {
             guard isUsable else { return nil }
         }
 
-        private init(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ e: Double, _ f: Double) {
+        init(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ e: Double, _ f: Double) {
             (self.a, self.b, self.c, self.d, self.e, self.f) = (a, b, c, d, e, f)
+            sizes = (abs(a), abs(b), abs(c), abs(d), abs(e), abs(f))
         }
 
-        /// The way back, for a map that only moves and scales, as the root's does.
-        var inverse: Map { Map(1 / a, 0, 0, 1 / d, -e / a, -f / d) }
+        /// The way back. Nil if the axes are so nearly one line that rounding would show in it.
+        var inverse: Map? {
+            let largest = max(abs(a), abs(b), abs(c), abs(d))
+            let one = (a / largest) * (d / largest), other = (b / largest) * (c / largest), area = (one - other) * largest
+            guard abs(one - other) > 1e-6 * (abs(one) + abs(other)) else { return nil }
+            let (a2, b2, c2, d2) = (d / largest / area, -b / largest / area, -c / largest / area, a / largest / area)
+            return Map(a2, b2, c2, d2, -(a2 * e + c2 * f), -(b2 * e + d2 * f))
+        }
+
+        /// The way back from every pixel of the canvas, with room for rounding in each. Nil if there isn't, as for something far
+        /// smaller than a pixel or far away.
+        var fromCanvas: Map? {
+            guard let back = inverse else { return nil }
+            let side = Double(canvasSide)
+            let size = (abs(back.a) + abs(back.b)) * (side + sizes.e) + (abs(back.c) + abs(back.d)) * (side + sizes.f)
+            return size <= 1e7 ? back : nil
+        }
 
         /// `inner`, then this. Nil if that isn't usable.
         func with(_ inner: Map) -> Map? {
             var map = self
-            map.apply(inner.a, inner.b, inner.c, inner.d, inner.e, inner.f)
+            map.apply(inner)
             return map.isUsable ? map : nil
         }
+
+        /// As `point`, but wherever it is.
+        func unchecked(_ x: Double, _ y: Double) -> (x: Double, y: Double) { (a * x + c * y + e, b * x + d * y + f) }
 
         /// Finite, with an inverse, and with the origin within `sumLimit`. The inverse is judged on numbers near 1, so
         /// that no product runs over or under, and with room for rounding.
@@ -720,7 +1146,7 @@ struct CompanyLogoFile {
         func point(_ x: Double, _ y: Double) -> CGPoint? {
             guard sizes.a * abs(x) + sizes.c * abs(y) + sizes.e <= sumLimit,
                   sizes.b * abs(x) + sizes.d * abs(y) + sizes.f <= sumLimit else { return nil }
-            let (x, y) = (a * x + c * y + e, b * x + d * y + f)
+            let (x, y) = unchecked(x, y)
             guard !checksReach || abs(x) <= reach && abs(y) <= reach else { return nil }
             return CGPoint(x: x, y: y)
         }
@@ -759,12 +1185,17 @@ struct CompanyLogoFile {
             return map
         }
 
-        private mutating func apply(_ a2: Double, _ b2: Double, _ c2: Double, _ d2: Double, _ e2: Double, _ f2: Double) {
+        private mutating func apply(_ a: Double, _ b: Double, _ c: Double, _ d: Double, _ e: Double, _ f: Double) {
+            apply(Map(a, b, c, d, e, f))
+        }
+
+        private mutating func apply(_ inner: Map) {
+            let (a2, b2, c2, d2, e2, f2) = (inner.a, inner.b, inner.c, inner.d, inner.e, inner.f)
             (a, b, c, d, e, f) = (a * a2 + c * b2, b * a2 + d * b2, a * c2 + c * d2, b * c2 + d * d2,
                                   a * e2 + c * f2 + e, b * e2 + d * f2 + f)
-            let (a2, b2, c2, d2, e2, f2) = (abs(a2), abs(b2), abs(c2), abs(d2), abs(e2), abs(f2)), s = sizes
-            sizes = (s.a * a2 + s.c * b2, s.b * a2 + s.d * b2, s.a * c2 + s.c * d2, s.b * c2 + s.d * d2,
-                     s.a * e2 + s.c * f2 + s.e, s.b * e2 + s.d * f2 + s.f)
+            let i = inner.sizes, s = sizes
+            sizes = (s.a * i.a + s.c * i.b, s.b * i.a + s.d * i.b, s.a * i.c + s.c * i.d, s.b * i.c + s.d * i.d,
+                     s.a * i.e + s.c * i.f + s.e, s.b * i.e + s.d * i.f + s.f)
         }
     }
 
@@ -793,6 +1224,10 @@ struct CompanyLogoFile {
         /// first again.
         private var points: [CGPoint] = []
         private var hasCurve = false
+        /// From the canvas to the file's units, if `box` is asked for.
+        var toUnits: Map?
+        /// The box around all its lines in the file's units, from its lowest corner to its highest.
+        private var corner = (low: SIMD2(repeating: Double.infinity), high: SIMD2(repeating: -Double.infinity))
         /// Where the subpath being drawn began and where it has got to. Nil before the first move.
         private var ends: (first: CGPoint, last: CGPoint)?
 
@@ -805,6 +1240,19 @@ struct CompanyLogoFile {
             return Array(points.prefix(4))
         }
 
+        /// Empty if there is no line.
+        var box: CGRect {
+            guard corner.low.x <= corner.high.x else { return .zero }
+            let size = corner.high - corner.low
+            return CGRect(x: corner.low.x, y: corner.low.y, width: size.x, height: size.y)
+        }
+
+        private mutating func extendBox(to point: CGPoint) {
+            guard let place = toUnits?.unchecked(point.x, point.y) else { return }
+            let units = SIMD2(place.x, place.y)
+            corner = (pointwiseMin(corner.low, units), pointwiseMax(corner.high, units))
+        }
+
         /// Up to rounding, as where relative commands add up.
         private static func isSame(_ one: CGPoint, _ other: CGPoint) -> Bool {
             abs(one.x - other.x) < 0.001 && abs(one.y - other.y) < 0.001
@@ -815,15 +1263,20 @@ struct CompanyLogoFile {
         }
 
         private mutating func move(to point: CGPoint) {
-            close()
+            end()
             note(point)
             ends = (point, point)
         }
 
-        private mutating func addLine(to point: CGPoint) {
+        /// With `isInBox` false, `box` leaves the line out.
+        private mutating func addLine(to point: CGPoint, isInBox: Bool = true) {
             linesLeft -= 1
             CompanyLogoFile.count(1)
             note(point)
+            if isInBox, toUnits != nil, let last = ends?.last {
+                extendBox(to: last)
+                extendBox(to: point)
+            }
             if linesLeft >= 0, let last = ends?.last, let line = Line(from: last, to: point) { lines.append(line) }
             ends?.last = point
         }
@@ -831,6 +1284,11 @@ struct CompanyLogoFile {
         /// Draws the subpath back to where it began, which is also where a line after it starts.
         mutating func close() {
             if let first = ends?.first { addLine(to: first) }
+        }
+
+        /// The same where the file doesn't ask for it. Where nothing follows a move, there is nothing for `box`.
+        mutating func end() {
+            if let ends { addLine(to: ends.first, isInBox: ends.first != ends.last) }
         }
 
         /// The `count` numbers of one command, the first after a separator if `isRepeat`. Nil if there aren't as many, or

@@ -684,19 +684,24 @@ struct LookupAgainTests {
         #expect(fixture.asked.isEmpty)
     }
 
-    // MARK: Once more, for the logos an earlier reader refused (decision 0180)
+    // MARK: Once more, for the logos an earlier reader refused (decisions 0180 and 0183)
+
+    /// Those two readers each came with an update. This is the newest migration of the version before.
+    private nonisolated static let versions = [Schema.lookupsAgain, Schema.logosReadAgain]
 
     /// The first sync after the update looks each company without a picture up in full, and none does then for 30 days. Also one
     /// whose logo an open asked for again, with no answer.
-    @Test(arguments: State.allCases, [false, true])
-    func aCompanyWithoutAPictureStartsARoundWithTheWiderReader(state: State, wasAskedAgain: Bool) async throws {
-        let again = wasAskedAgain ? "UPDATE companyLogo SET askedAgainAt = AGO WHERE hasLogo = 0;" : ""
-        let fixture = try Fixture(store: try await storeFromMain(state.rows + again, newest: Schema.lookupsAgain))
-        defer { fixture.remove() }
-        try await fixture.sync()
-        #expect(fixture.asked == Self.all)
-        try await fixture.sync(days: 31)
-        for asked in Self.all { #expect(fixture.days(asked) == [0, 30], "\(asked)") }
+    @Test(arguments: State.allCases, versions)
+    func aCompanyWithoutAPictureStartsARoundWithTheWiderReader(state: State, version: String) async throws {
+        for wasAskedAgain in [false, true] {
+            let again = wasAskedAgain ? "UPDATE companyLogo SET askedAgainAt = AGO WHERE hasLogo = 0;" : ""
+            let fixture = try Fixture(store: try await storeFromMain(state.rows + again, newest: version))
+            defer { fixture.remove() }
+            try await fixture.sync()
+            #expect(fixture.asked == Self.all)
+            try await fixture.sync(days: 31)
+            for asked in Self.all { #expect(fixture.days(asked) == [0, 30], "\(asked)") }
+        }
     }
 
     /// What is kept of a company with an icon, whose logo was refused or never published.
@@ -710,9 +715,9 @@ struct LookupAgainTests {
 
     /// Its record and its logo's file are asked for once, and nothing else, whatever comes of it. `lookups` is nil where only
     /// opens had asked.
-    @Test(arguments: [nil, 1, 3], ["read now", "refused again", "no answer"])
-    func aRefusedLogoBesideAnIconIsAskedForOnce(lookups: Int?, outcome: String) async throws {
-        let store = try await storeFromMain(Self.withIcon(logo: "0", lookups: lookups), newest: Schema.lookupsAgain)
+    @Test(arguments: versions.flatMap { version in [nil, 1, 3].map { (version, $0) } }, ["read now", "refused again", "no answer"])
+    func aRefusedLogoBesideAnIconIsAskedForOnce(from: (version: String, lookups: Int?), outcome: String) async throws {
+        let store = try await storeFromMain(Self.withIcon(logo: "0", lookups: from.lookups), newest: from.version)
         let fixture = try Fixture(store: store)
         defer { fixture.remove() }
         switch outcome {
@@ -742,10 +747,10 @@ struct LookupAgainTests {
     }
 
     /// One that DNS had no record for, one whose logo is there, and one whose logo wasn't known.
-    @Test(arguments: [("0", 1), ("0", 3), ("1", 0), ("NULL", 0)])
-    func anIconWithNoRefusedLogoAsksForNothing(logo: String, daysWithoutRecord: Int) async throws {
-        let rows = Self.withIcon(logo: logo, daysWithoutRecord: daysWithoutRecord, lookups: 1)
-        let fixture = try Fixture(store: try await storeFromMain(rows, newest: Schema.lookupsAgain))
+    @Test(arguments: [("0", 1), ("0", 3), ("1", 0), ("NULL", 0)], versions)
+    func anIconWithNoRefusedLogoAsksForNothing(kept: (logo: String, daysWithoutRecord: Int), version: String) async throws {
+        let rows = Self.withIcon(logo: kept.logo, daysWithoutRecord: kept.daysWithoutRecord, lookups: 1)
+        let fixture = try Fixture(store: try await storeFromMain(rows, newest: version))
         defer { fixture.remove() }
         try await fixture.sync(days: 60)
         #expect(fixture.asked.isEmpty)
