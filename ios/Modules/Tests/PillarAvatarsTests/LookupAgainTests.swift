@@ -561,14 +561,14 @@ struct LookupAgainTests {
 
     // MARK: Once with the update
 
-    /// A store as main leaves it, `Schema.homePages` its newest migration, with everything asked an hour ago (`AGO`).
-    private func storeFromMain(_ rows: String) async throws -> MailStore {
+    /// A store as an earlier version leaves it, `newest` its newest migration, with everything asked an hour ago (`AGO`).
+    private func storeFromMain(_ rows: String, newest: String = Schema.homePages) async throws -> MailStore {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LookupAgainTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Before.sqlite")
         let queue = try DatabaseQueue(path: url.path(percentEncoded: false))
-        try Schema.migrator.migrate(queue, upTo: Schema.homePages)
+        try Schema.migrator.migrate(queue, upTo: newest)
         try await queue.write { db in
             try db.execute(sql: rows.replacing("AGO", with: "\(Self.start.millisecondsSince1970 - 3_600_000)"))
         }
@@ -650,8 +650,9 @@ struct LookupAgainTests {
     @Test(arguments: ["logo", "icon", "icon, logo unknown"])
     func aStoreFromMainKeepsItsPictures(kind: String) async throws {
         let logo = ["logo": "1", "icon": "0"][kind] ?? "NULL"
+        // DNS had no record, so there is no logo that a later reader could take (decision 0180).
         let store = try await storeFromMain("""
-            INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('shop.example', AGO, \(logo));
+            INSERT INTO companyLogo (domain, askedAt, hasLogo, daysWithoutRecord) VALUES ('shop.example', AGO, \(logo), 1);
             INSERT INTO iconHost (host, askedAt, result) VALUES
               ('shop.example', AGO, '\(kind == "logo" ? "noIcon" : "icon")'), ('news.shop.example', AGO, NULL),
               ('gone.shop.example', AGO, 'noIcon');
@@ -669,6 +670,61 @@ struct LookupAgainTests {
         #expect(times == [Self.start.millisecondsSince1970 - 3_600_000])
         #expect(try store.hasLogo(mainDomain: "shop.example") == (kind == "logo"))
         #expect(try store.hasIcon(host: "shop.example") == (kind != "logo"))
+        try await fixture.sync(days: 60)
+        #expect(fixture.asked.isEmpty)
+    }
+
+    // MARK: Once more, for the logos an earlier reader refused (decision 0180)
+
+    /// The first sync after the update looks each company without a picture up in full, and none does then for 30 days. Also one
+    /// whose logo an open asked for again, with no answer.
+    @Test(arguments: State.allCases, [false, true])
+    func aCompanyWithoutAPictureStartsARoundWithTheWiderReader(state: State, wasAskedAgain: Bool) async throws {
+        let again = wasAskedAgain ? "UPDATE companyLogo SET askedAgainAt = AGO WHERE hasLogo = 0;" : ""
+        let fixture = try Fixture(store: try await storeFromMain(state.rows + again, newest: Schema.lookupsAgain))
+        defer { fixture.remove() }
+        try await fixture.sync()
+        #expect(fixture.asked == Self.all)
+        try await fixture.sync(days: 31)
+        for asked in Self.all { #expect(fixture.days(asked) == [0, 30], "\(asked)") }
+    }
+
+    /// What is kept of a company with an icon, whose logo was refused or never published.
+    private static func withIcon(logo: String, daysWithoutRecord: Int = 0, lookups: Int?) -> String {
+        """
+        INSERT INTO companyLogo (domain, askedAt, hasLogo, daysWithoutRecord) VALUES ('shop.example', AGO, \(logo), \(daysWithoutRecord));
+        INSERT INTO iconHost (host, askedAt, result) VALUES ('shop.example', AGO, 'icon'), ('news.shop.example', AGO, 'noIcon');
+        INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', AGO, 'icon');
+        """ + (lookups.map { "INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', AGO, \($0));" } ?? "")
+    }
+
+    /// Its record and its logo's file are asked for once, and nothing else, whatever comes of it. `lookups` is nil where only
+    /// opens had asked.
+    @Test(arguments: [nil, 1, 3], ["read now", "refused again", "no answer"])
+    func aRefusedLogoBesideAnIconIsAskedForOnce(lookups: Int?, outcome: String) async throws {
+        let store = try await storeFromMain(Self.withIcon(logo: "0", lookups: lookups), newest: Schema.lookupsAgain)
+        let fixture = try Fixture(store: store)
+        defer { fixture.remove() }
+        switch outcome {
+        case "read now": fixture.answer(Self.logo) { .image(TestLogo.square) }
+        case "no answer": fixture.fail([Self.logo])
+        default: break
+        }
+        try await fixture.sync()
+        #expect(fixture.asked == [Self.record, Self.logo])
+        try await fixture.sync(days: 60)
+        #expect(fixture.asked == [Self.record, Self.logo])
+        #expect(try store.hasLogo(mainDomain: "shop.example") == (outcome == "read now"))
+        #expect(try store.hasIcon(host: "shop.example"))
+        #expect((await fixture.icons.logo(for: "news.shop.example") != nil) == (outcome == "read now"))
+    }
+
+    /// One that DNS had no record for, one whose logo is there, and one whose logo wasn't known.
+    @Test(arguments: [("0", 1), ("0", 3), ("1", 0), ("NULL", 0)])
+    func anIconWithNoRefusedLogoAsksForNothing(logo: String, daysWithoutRecord: Int) async throws {
+        let rows = Self.withIcon(logo: logo, daysWithoutRecord: daysWithoutRecord, lookups: 1)
+        let fixture = try Fixture(store: try await storeFromMain(rows, newest: Schema.lookupsAgain))
+        defer { fixture.remove() }
         try await fixture.sync(days: 60)
         #expect(fixture.asked.isEmpty)
     }

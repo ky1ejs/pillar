@@ -56,6 +56,7 @@ enum Schema {
     static let logoRecordsMissing = "company logos: on how many days each main domain had no record"
     static let homePages = "company pictures: what each main domain's home page gave"
     static let lookupsAgain = "company pictures: a main domain without one is looked up again"
+    static let logosReadAgain = "company pictures: the logos an earlier reader refused are asked for again"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -521,6 +522,35 @@ enum Schema {
                 """)
         }
 
+        migrator.registerMigration(logosReadAgain, migrate: askAgainForLogos)
+
         return migrator
+    }
+
+    /// The logo reader takes files it refused before (decision 0180), and a refused logo is kept as none is.
+    private static func askAgainForLogos(_ db: Database) throws {
+        // Each main domain without a picture starts a round, as in `lookupsAgain`, with nothing noted of a logo asked for
+        // again since.
+        try db.execute(sql: """
+            CREATE TEMP TABLE withoutPicture AS
+              SELECT domain FROM (SELECT domain FROM inboxLookup UNION SELECT domain FROM companyLogo)
+              WHERE domain NOT IN (SELECT domain FROM companyLogo WHERE hasLogo)
+                AND domain NOT IN (SELECT host FROM iconHost WHERE result = 'icon');
+            UPDATE companyLogo SET askedAt = 0, askedAgainAt = NULL WHERE domain IN (SELECT domain FROM withoutPicture);
+            UPDATE iconHost SET askedAt = 0 WHERE host IN (SELECT domain FROM withoutPicture);
+            UPDATE homePage SET askedAt = 0 WHERE domain IN (SELECT domain FROM withoutPicture);
+            DELETE FROM inboxLookup WHERE domain IN (SELECT domain FROM withoutPicture);
+            DROP TABLE withoutPicture;
+            """)
+        // One with an icon and no logo has its logo asked for once, as one whose logo never was. Not where DNS has said that
+        // there is no record: a refused file had one.
+        try db.execute(sql: """
+            CREATE TEMP TABLE maybeRefused AS
+              SELECT domain FROM companyLogo WHERE NOT hasLogo AND daysWithoutRecord = 0
+                AND domain IN (SELECT host FROM iconHost WHERE result = 'icon');
+            DELETE FROM companyLogo WHERE domain IN (SELECT domain FROM maybeRefused);
+            DELETE FROM inboxLookup WHERE domain IN (SELECT domain FROM maybeRefused);
+            DROP TABLE maybeRefused;
+            """)
     }
 }
