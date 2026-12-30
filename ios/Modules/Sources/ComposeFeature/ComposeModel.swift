@@ -1335,13 +1335,6 @@ public struct RecipientList: Equatable, Sendable {
         let field: ComposeModel.Field
     }
 
-    /// This list with the entry, if any, a chip at its place, and the entry, empty, at the end.
-    func committed() -> RecipientList {
-        var list = self
-        list.commit()
-        return list
-    }
-
     /// Makes the entry, if any, a chip at its place, and leaves the entry, empty, at the end. With `placement`, an
     /// address the mail already has isn't added, and is returned.
     @discardableResult
