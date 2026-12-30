@@ -688,6 +688,28 @@ extension MailScreenshotTests {
         #expect(arrived.share(of: .black, in: end) > 0.999)
         #expect(arrived.count(of: .black) == arrived.count(of: .black, in: end), "Black outside the view once it stops")
     }
+
+    /// With Reduce Motion a screen can fade out in place of sliding, and UIKit calls it clear from the start.
+    @Test func aFadingViewIsBlackUntilItHasGone() async throws {
+        let screen = try Screen(Color.white)
+        defer { screen.close() }
+        let mail = UIHostingController(rootView: TestIcon.color.redactedMail().ignoresSafeArea().installsMailRedaction())
+        let place = CGRect(x: 20, y: 100, width: 80, height: 60)
+        mail.view.frame = place
+        screen.window.addSubview(mail.view)
+        let still = try await screen.shot { $0.share(of: .black, in: place) > 0.999 }
+        #expect(still.share(of: .black, in: place) > 0.999)
+
+        screen.window.layer.speed = 0.05
+        UIView.animate(withDuration: 1, delay: 0, options: .curveLinear) { mail.view.alpha = 0 }
+        let fading = try await screen.shot { _ in true }
+        #expect((mail.view.layer.presentation()?.opacity ?? 0) > 0, "The view had gone before the shot")
+        #expect(fading.share(of: .black, in: place) > 0.999, "The view shows while it fades")
+
+        screen.window.layer.speed = 1
+        let gone = try await screen.shot { $0.count(of: .black) == 0 }
+        #expect(gone.count(of: .black) == 0, "The black stays once the view has gone")
+    }
 }
 
 /// Whether a host's views have the redactor `Screen` installs.
