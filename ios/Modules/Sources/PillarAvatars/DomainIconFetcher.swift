@@ -30,12 +30,12 @@ public struct DomainIconFetcher: Sendable {
     /// The app's own, which hands redirects back for `redirect(_:from:mainDomain:)` to judge.
     public static let live = DomainIconFetcher(
         transport: sessionTransport(byteLimit: byteLimit),
-        logoTransport: sessionTransport(byteLimit: CompanyLogoFile.byteLimit))
+        logoTransport: sessionTransport(byteLimit: CompanyLogoFile.byteLimit, takesGzip: true))
 
-    private static func sessionTransport(byteLimit: Int) -> RemoteImageFetcher.SessionTransport {
+    private static func sessionTransport(byteLimit: Int, takesGzip: Bool = false) -> RemoteImageFetcher.SessionTransport {
         RemoteImageFetcher.SessionTransport(
             configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit), byteLimit: byteLimit,
-            followsRedirects: false)
+            followsRedirects: false, takesGzip: takesGzip)
     }
 
     private let transport: any RemoteImageTransport
@@ -352,7 +352,8 @@ public struct DomainIconFetcher: Sendable {
         }
         // A cancelled stream ends as a finished one does.
         try Task.checkCancellation()
-        // Fewer bytes than declared, which is -1 if nothing was: cut short on the way, so not what the site has to give.
+        // Fewer bytes than declared, which is -1 if nothing was or the body came gzipped: cut short on the way, so not what the
+        // site has to give.
         guard data.count >= declared else { throw NoAnswer.failed }
         return data
     }

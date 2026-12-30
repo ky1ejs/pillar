@@ -301,6 +301,85 @@ struct TilePictureTests {
         #expect(try Pixels(filled, scale: 1).count(faint) == Pixels(picture, scale: 1).count(faint))
     }
 
+    // MARK: Logos with a gradient or a stroke (decision 0185)
+
+    /// An inset tile with round corners, `fill` its colour, and a white letter on it, or `drawing` in its place.
+    private nonisolated static func logo(
+        _ gradient: String, fill: String = "url(#a)", drawing: String = "<path fill='#fff' d='M35 30h10v15h10v-15h10v40h-10v-15h-10v15h-10z'/>"
+    ) -> Data {
+        TestLogo.file("""
+            <defs>\(gradient)</defs>
+            <path fill="\(fill)" d="M18 10h64a8 8 0 0 1 8 8v64a8 8 0 0 1-8 8h-64a8 8 0 0 1-8-8v-64a8 8 0 0 1 8-8z"/>\(drawing)
+            """)
+    }
+
+    private nonisolated static func linear(_ stops: String, _ attributes: String = "") -> String {
+        "<linearGradient id='a' \(attributes)>\(stops)</linearGradient>"
+    }
+
+    private nonisolated static func radial(_ stops: String, _ attributes: String = "") -> String {
+        "<radialGradient id='a' \(attributes)>\(stops)</radialGradient>"
+    }
+
+    /// Whether each is a tile of one colour to its edge.
+    private nonisolated static let logos: [String: (file: Data, isTile: Bool)] = [
+        "no gradient": (logo("", fill: "#006666"), true),
+        "a gradient of one colour": (logo(linear("<stop stop-color='#066'/><stop offset='1' stop-color='#066'/>")), true),
+        "a gradient in the letter": (logo(
+            linear("<stop stop-color='#f90'/><stop offset='1' stop-color='#fff'/>"), fill: "#006666",
+            drawing: "<path fill='url(#a)' d='M35 30h10v15h10v-15h10v40h-10v-15h-10v15h-10z'/>"), true),
+        "a glow behind the letter": (logo(radial(
+            "<stop stop-color='#3aa'/><stop offset='1' stop-color='#066'/>", "r='.3'")), true),
+        "a stroked square on it": (logo("", fill: "#006666", drawing: """
+            <rect x="35" y="35" width="30" height="30" fill="#f90" stroke="#fff" stroke-width="4"/><circle cx="50" cy="28" r="4" fill="#fff"/>
+            <path fill="#fff" d="M30 72l20-12l20 12z"/>
+            """), true),
+        "from one colour to another": (logo(linear("<stop stop-color='#066'/><stop offset='1' stop-color='#609'/>")), false),
+        "down": (logo(linear("<stop stop-color='#066'/><stop offset='1' stop-color='#0aa'/>", "x2='0' y2='1'")), false),
+        "a little darker below": (logo(linear("<stop stop-color='#077'/><stop offset='1' stop-color='#055'/>", "x2='0' y2='1'")), false),
+        "one colour, and another at one side": (logo(linear(
+            "<stop offset='.8' stop-color='#066'/><stop offset='1' stop-color='#0aa'/>")), false),
+        "two halves": (logo(linear("<stop offset='.5' stop-color='#066'/><stop offset='.5' stop-color='#088'/>")), false),
+        "stripes": (logo(linear(
+            "<stop offset='.5' stop-color='#066'/><stop offset='.5' stop-color='#0aa'/>", "x2='.1' spreadMethod='repeat'")), false),
+        "fading to white": (logo(linear("<stop stop-color='#066'/><stop offset='1' stop-color='#fff'/>")), false),
+        "fading to clear": (logo(linear("<stop stop-color='#066'/><stop offset='1' stop-color='#066' stop-opacity='0'/>")), false),
+        "darker towards the edge": (logo(radial("<stop offset='.5' stop-color='#088'/><stop offset='1' stop-color='#044'/>")), false),
+        "a glow at one corner": (logo(radial(
+            "<stop stop-color='#0dd'/><stop offset='1' stop-color='#066'/>", "cx='0' cy='0' r='.6'")), false),
+        "a border drawn as a stroke": (TestLogo.file("""
+            <rect x="12" y="12" width="76" height="76" fill="#066" stroke="#f90" stroke-width="4"/>
+            <path fill="#fff" d="M35 30h10v15h10v-15h10v40h-10v-15h-10v15h-10z"/>
+            """), false),
+    ]
+
+    /// The app reads each of these files. One that has a gradient to its edge stays as it is, and one that has it only inside
+    /// is filled around it, with all that is drawn on it kept.
+    @Test(arguments: logos.keys.sorted())
+    func aLogoIsATileOnlyIfItsEdgeHasOneColour(name: String) throws {
+        let (file, isTile) = try #require(Self.logos[name])
+        let picture = try #require(CompanyLogoFile(file, timeLimit: .seconds(600))?.image(), "It is refused")
+        let filled = TilePicture.filled(picture)
+        guard isTile else {
+            #expect(filled === picture, "Taken for a tile")
+            return
+        }
+        try #require(filled !== picture, "Not taken for a tile")
+        let all = try Pixels(filled, scale: 1)
+        #expect(all.bounds(Self.tileColor) == Self.box(0, 0, 120, 120))
+        // What is within the tile's edge is as it was, pixel for pixel.
+        func inside(_ image: CGImage) throws -> Data {
+            let part = try #require(image.cropping(to: Self.box(16, 16, 88, 88)))
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(
+                data: nil, width: 88, height: 88, bitsPerComponent: 8, bytesPerRow: 352, space: space,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(part, in: Self.box(0, 0, 88, 88))
+            return Data(bytes: try #require(context.data), count: 88 * 352)
+        }
+        #expect(try inside(filled) == inside(picture))
+    }
+
     // MARK: In the circle
 
     /// Icons as an earlier version kept them, for `shop.example`, read by the app's own code with no site to ask.
