@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 # Tests the scripts the workflows run: the review gate's script, scripts/testflight, scripts/test-ios, scripts/test-mac,
 # scripts/test-modules, scripts/ci-modules, scripts/check-ios-launch, scripts/check-ios-warnings, scripts/ci-changed, scripts/ci-targets, scripts/ci-ui-tests,
-# scripts/ci-tested, scripts/testflight-decide, scripts/studio-queue,
+# scripts/ci-tested, scripts/testflight-decide, scripts/studio-queue, scripts/ci-complete (with the check that
+# ci-complete's list in ci.yml names every other job, decision 0172),
 # .github/scripts/label-pr, scripts/dead-code,
 # the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
 # ios/fastlane, the Git LFS check and the README screenshots check. It also checks the order of two fixes in scripts/test-ios. Four parts run only where a tool is installed:
 # - scripts/test-dead-code needs Go, and prints "skipped" where Go is not on PATH. CI's dead-code-service job also
 #   runs it, with Go set up, whenever a change touches it.
-# - Eight checks need jq: scripts/test-test-ios, scripts/test-test-mac, scripts/test-check-ios-warnings,
-#   scripts/test-ci-tested, scripts/test-testflight-decide, scripts/test-studio-queue, that ios/Package.resolved pins
-#   each exact package version in ios/project.yml and ios/Modules/Package.swift, and that scripts/test-ios rejects an
-#   unknown argument (--bogus). Where jq is missing, the script prints one "skipped:" line naming all eight and still
-#   exits 0. With CI set (GitHub Actions sets CI=true), a missing jq fails the run at the start instead, since no other
-#   CI job runs these eight.
+# - Nine checks need jq: scripts/test-test-ios, scripts/test-test-mac, scripts/test-check-ios-warnings,
+#   scripts/test-ci-tested, scripts/test-testflight-decide, scripts/test-studio-queue, scripts/test-ci-complete, that
+#   ios/Package.resolved pins each exact package version in ios/project.yml and ios/Modules/Package.swift, and that
+#   scripts/test-ios rejects an unknown argument (--bogus). Where jq is missing, the script prints one "skipped:" line
+#   naming all nine and still exits 0. With CI set (GitHub Actions sets CI=true), a missing jq fails the run at the
+#   start instead, since no other CI job runs these nine.
 #   scripts/test-testflight's checks of the Mac app need jq too, and print a "skipped:" line of their own.
 # The LFS check also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset
-# requires git-lfs, so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it
+# requires git-lfs or ci-complete, which waits for it (decision 0172), so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it
 # locally the same way.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# The jq skip below is for local runs. On CI nothing else runs the eight jq checks, so a runner without jq fails here.
+# The jq skip below is for local runs. On CI nothing else runs the nine jq checks, so a runner without jq fails here.
 if [ -n "${CI:-}" ] && ! command -v jq >/dev/null; then
   echo "test-scripts: jq is not on PATH, and CI is set, so the jq checks can't be skipped. Install jq on the runner." >&2
   exit 1
@@ -34,6 +35,7 @@ if command -v jq >/dev/null; then
   scripts/test-ci-tested
   scripts/test-testflight-decide
   scripts/test-studio-queue
+  scripts/test-ci-complete
 fi
 scripts/test-test-modules
 scripts/test-ci-modules
@@ -84,7 +86,7 @@ if command -v jq >/dev/null; then
   if scripts/test-ios --no-ui --ui-only 2>/dev/null; then echo "test-ios accepted --no-ui and --ui-only together" >&2; exit 1; fi
   echo "ok: test-ios rejects --no-ui and --ui-only together"
 else
-  echo "skipped: scripts/test-test-ios, scripts/test-test-mac, scripts/test-check-ios-warnings, scripts/test-ci-tested, scripts/test-testflight-decide, scripts/test-studio-queue, the ios/Package.resolved pin check and the scripts/test-ios argument check (no jq on PATH)"
+  echo "skipped: scripts/test-test-ios, scripts/test-test-mac, scripts/test-check-ios-warnings, scripts/test-ci-tested, scripts/test-testflight-decide, scripts/test-studio-queue, scripts/test-ci-complete, the ios/Package.resolved pin check and the scripts/test-ios argument check (no jq on PATH)"
 fi
 
 # Two things in scripts/test-ios that only show on a machine where it hasn't run before, or has. Both were bugs the
