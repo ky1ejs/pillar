@@ -156,10 +156,11 @@ struct ThreadView: View {
         }
         .sheet(item: Bindable(model.opener).preview) { preview in
             // Black in a bug report's screenshot: the attachment is mail. The sheet sees the thread's own
-            // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up.
+            // `mailIsCovered`, not `previewCoversMail`, so this mark stays on while the preview is up. The mark comes
+            // before `ignoresSafeArea()`: after it, the mark would end at the safe area and the page would show below.
             QuickLookPreview(url: preview.url) { model.opener.preview = nil }
-                .ignoresSafeArea()
                 .redactedMail()
+                .ignoresSafeArea()
                 .onSheetCovering { previewCoversMail = $0 }
         }
         .onChange(of: mailtoArrivals) {

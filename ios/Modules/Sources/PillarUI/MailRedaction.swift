@@ -28,6 +28,9 @@ extension View {
     /// The screenshot paints every marked view that is in a window, without checking what covers it. A page sheet
     /// leaves the inbox in the window under it, so the marks would black out the sheet instead. The app is
     /// iPhone-only and portrait-only, where a page sheet covers the mail below it.
+    ///
+    /// The mark is as large as the view's layout. A view drawn past the safe area takes its mark before
+    /// `ignoresSafeArea()`: put on after it, the mark ends at the safe area and the mail past it shows.
     public func redactedMail() -> some View {
         modifier(MailRedaction())
     }

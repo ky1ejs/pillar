@@ -4,10 +4,80 @@ import SwiftUI
 import UIKit
 
 extension MailRedactor {
-    /// The mark Bugger paints black in a bug report's screenshot (`buggerRedacted()`). Bugger 2.1.0 paints every marked
-    /// view that is in a window, without checking what covers it: `redactedMail()` and `mailIsCovered`, in `PillarUI`,
-    /// hold the mark back while a sheet covers the mail.
-    static let bugger = MailRedactor { AnyView(Color.clear.buggerRedacted()) }
+    /// The mark Bugger paints black in a bug report's screenshot. Bugger 2.1.0 paints every marked view that is in a
+    /// window, without checking what covers it: `redactedMail()` and `mailIsCovered`, in `PillarUI`, hold the mark back
+    /// while a sheet covers the mail.
+    static let bugger = MailRedactor { AnyView(BuggerMark()) }
+}
+
+/// As Bugger's own `buggerRedacted()`, but it also covers mail that UIKit is moving or fading.
+private struct BuggerMark: UIViewRepresentable {
+    func makeUIView(context: Context) -> MarkView { MarkView() }
+
+    func updateUIView(_ view: MarkView, context: Context) {}
+
+    static func dismantleUIView(_ view: MarkView, coordinator: ()) {
+        BuggerScreenCapture.unredact(view.standIn)
+    }
+
+    /// The clear view behind the mail.
+    final class MarkView: UIView {
+        private(set) lazy var standIn = StandIn(mark: self)
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            // Bugger holds it weakly.
+            BuggerScreenCapture.redact(standIn)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    }
+
+    /// What Bugger asks, in place of the mark: whether it is in a window and not hidden, and where. UIKit answers both
+    /// for where an animation ends. A sheet sliding away or a thread being popped is already past the screen's edge, and
+    /// one fading out is already clear, so Bugger left it unpainted with its mail still on the screen. This view is in
+    /// no window itself, and answers for what shows.
+    final class StandIn: UIView {
+        private weak var mark: UIView?
+
+        init(mark: UIView) {
+            self.mark = mark
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        /// The mark's window, or nil once nothing of the mark shows.
+        override var window: UIWindow? {
+            var view = mark
+            while let current = view {
+                if current.isHidden { return nil }
+                if current.alpha == 0, (current.layer.presentation()?.opacity ?? 0) == 0 { return nil }
+                view = current.superview
+            }
+            return mark?.window
+        }
+
+        /// The mark's place, whatever `rect` is. While it moves, its whole way: from the window's edge behind it to where
+        /// it is going. Not only from where it shows now: the shot can hold a frame a little older than that.
+        override func convert(_ rect: CGRect, to view: UIView?) -> CGRect {
+            guard let mark else { return .null }
+            let end = mark.convert(mark.bounds, to: view)
+            guard let target = view ?? mark.window, let shown = mark.layer.presentation(),
+                  let shownTarget = target.layer.presentation() else { return end }
+            let now = shown.convert(shown.bounds, to: shownTarget)
+            let edges = target.bounds
+            // Each edge on its own, so a view that grows or shrinks is covered too. A tenth of a point is rounding.
+            let left = now.minX < end.minX - 0.1 ? min(now.minX, edges.minX) : end.minX
+            let top = now.minY < end.minY - 0.1 ? min(now.minY, edges.minY) : end.minY
+            let right = now.maxX > end.maxX + 0.1 ? max(now.maxX, edges.maxX) : end.maxX
+            let bottom = now.maxY > end.maxY + 0.1 ? max(now.maxY, edges.maxY) : end.maxY
+            return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        }
+    }
 }
 
 /// Stops the app at launch if no mail redaction is installed: without one, every view of mail would show in a bug

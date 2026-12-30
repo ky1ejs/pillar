@@ -596,3 +596,355 @@ private enum Fixture {
         return store
     }
 }
+
+/// Mail in a colour nothing else on the screen has (`TestIcon.color`), so any of it left in the shot is a leak
+/// (PILLAR-378).
+extension MailScreenshotTests {
+    /// An attachment whose page is all one colour, and larger than the sheet it is shown in.
+    enum FullPage: CaseIterable {
+        case photo, pdf, html
+
+        var part: MessagePart {
+            let (name, type) = switch self {
+            case .photo: ("page.png", "image/png")
+            case .pdf: ("page.pdf", "application/pdf")
+            case .html: ("page.html", "text/html")
+            }
+            return MessagePart(partID: "1", mimeType: type, filename: name, attachmentID: "a1", size: bytes.count)
+        }
+
+        var bytes: Data {
+            // The shape of an iPhone's screen, so the page reaches the sheet's edges.
+            let page = CGRect(x: 0, y: 0, width: 402, height: 874)
+            return switch self {
+            case .photo: TestIcon.png(804, 1_748)
+            case .pdf: UIGraphicsPDFRenderer(bounds: page).pdfData { pdf in
+                for _ in 0..<3 {
+                    pdf.beginPage()
+                    UIColor(TestIcon.color).setFill()
+                    pdf.fill(page)
+                }
+            }
+            case .html: Data(Fixture.fullPage.utf8)
+            }
+        }
+    }
+
+    /// A screen of mail that slides away.
+    enum LeavingScreen: Equatable, CustomStringConvertible {
+        case preview(FullPage), thread, compose
+
+        var description: String {
+            switch self {
+            case .preview(let page): "\(page)-preview"
+            case .thread: "thread"
+            case .compose: "compose"
+            }
+        }
+    }
+
+    /// Everything the attachment can draw is black, to the sheet's edges, the strip at the home indicator included, and
+    /// nothing outside the sheet is.
+    @Test(arguments: FullPage.allCases)
+    func aPreviewIsBlackToTheSheetsEdgesAndNoFurther(page: FullPage) async throws {
+        let marks = Marks()
+        let leaving = try Leaving(.preview(page))
+        let screen = try Screen(leaving.host(marks))
+        defer { screen.close() }
+        try await leaving.show()
+
+        // Settled, too: a sheet still sliding in is black below where it will rest.
+        let sheet = { screen.window.rootViewController?.presentedViewController }
+        let seen = try await screen.shot { $0.share(of: .page) > 0.2 && sheet()?.isBeingPresented == false }
+        #expect(seen.share(of: .page) > 0.2, "The page doesn't show without the marks, so this can't tell it black")
+
+        marks.areInstalled = true
+        let view = try #require(sheet()?.view)
+        let frame = view.convert(view.bounds, to: screen.window).intersection(screen.window.bounds)
+        let shot = try await screen.shot { $0.share(of: .black, in: frame) > 0.999 }
+        Attachment.record(shot.data, named: "\(page)-preview-capture.png")
+        #expect(shot.count(of: .page) == 0, "The page shows in the shot")
+        #expect(shot.share(of: .black, in: frame) > 0.999, "Not all of the sheet is black, at \(frame)")
+        let outside = shot.count(of: .black) - shot.count(of: .black, in: frame)
+        #expect(Double(outside) < 0.01 * Double(shot.pixelCount), "Black past the sheet: \(outside) px")
+    }
+
+    /// A screen of mail sliding away is black until it has gone. Bugger's own mark went at once to where the animation
+    /// ends, off the screen, and left the mail showing (`BuggerMark`).
+    @Test(arguments: [LeavingScreen.preview(.html), .thread, .compose])
+    func mailStaysBlackAsItsScreenSlidesAway(kind: LeavingScreen) async throws {
+        // First without the marks, to know that the shots do catch the mail on its way. Not for a thread: UIKit pops it at
+        // its own speed, not the window's below, so a slow simulator can miss it.
+        for areInstalled in kind == .thread ? [true] : [false, true] {
+            let marks = Marks()
+            let leaving = try Leaving(kind)
+            let screen = try Screen(leaving.host(marks))
+            defer { screen.close() }
+            try await leaving.show()
+            let seen = try await screen.shot { $0.count(of: .page) > 1_000 && !screen.isMoving }
+            #expect(seen.count(of: .page) > 1_000, "The mail doesn't show without the marks")
+            marks.areInstalled = areInstalled
+            let still = try await screen.shot { ($0.count(of: .page) == 0) == areInstalled }
+            #expect((still.count(of: .page) == 0) == areInstalled)
+
+            // A twentieth of a sheet's speed, so the shots are of it on its way however slow the simulator is.
+            screen.window.layer.speed = 0.05
+            leaving.leave()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !screen.isMoving, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(screen.isMoving, "The screen didn't start to leave")
+            var shown: [Int] = []
+            for _ in 0..<3 {
+                let shot = try await screen.shot { _ in true }
+                Attachment.record(shot.data, named: "\(kind)-leaving-\(areInstalled ? "marked" : "unmarked")-capture.png")
+                shown.append(shot.count(of: .page))
+            }
+            if areInstalled {
+                #expect(shown.allSatisfy { $0 == 0 }, "The mail shows while its screen slides away: \(shown) px")
+            } else {
+                #expect(shown.contains { $0 > 1_000 }, "The mail had gone before the shots, so they can't tell it black")
+            }
+
+            // Then it goes, and its black with it.
+            screen.window.layer.speed = 1
+            let gone = try await screen.shot { _ in !screen.isMoving }
+            #expect(gone.share(of: .black) < 0.8, "The black stays once the mail has gone")
+        }
+    }
+
+    /// While a view moves, the black covers its whole way, from the window's edge behind it to where it is going, and
+    /// nothing beside that. Once the view stops, the black is the view's own size.
+    @Test func aMovingViewsBlackCoversItsWayAndThenOnlyTheView() async throws {
+        let screen = try Screen(Color.white)
+        defer { screen.close() }
+        let mail = UIHostingController(rootView: TestIcon.color.redactedMail().ignoresSafeArea().installsMailRedaction())
+        let start = CGRect(x: 20, y: 100, width: 80, height: 60), end = start.offsetBy(dx: 0, dy: 300)
+        mail.view.frame = start
+        screen.window.addSubview(mail.view)
+        let still = try await screen.shot { $0.share(of: .black, in: start) > 0.999 }
+        #expect(still.share(of: .black, in: start) > 0.999)
+        #expect(still.count(of: .black) == still.count(of: .black, in: start), "Black outside a view that is still")
+
+        // 20 seconds of it, so the shot is of the view on its way however slow the simulator is.
+        screen.window.layer.speed = 0.05
+        UIView.animate(withDuration: 1, delay: 0, options: .curveLinear) { mail.view.frame = end }
+        let way = CGRect(x: start.minX, y: 0, width: start.width, height: end.maxY)
+        let moving = try await screen.shot { $0.share(of: .black, in: way) > 0.999 }
+        Attachment.record(moving.data, named: "moving-view-capture.png")
+        #expect(mail.view.layer.presentation()?.frame != end, "The view had arrived before the shot")
+        #expect(moving.share(of: .black, in: way) > 0.999, "Not all of the view's way is black")
+        #expect(moving.count(of: .black) == moving.count(of: .black, in: way), "Black beside the view's way")
+
+        screen.window.layer.speed = 1
+        let arrived = try await screen.shot { $0.count(of: .black) == $0.count(of: .black, in: end) }
+        #expect(arrived.share(of: .black, in: end) > 0.999)
+        #expect(arrived.count(of: .black) == arrived.count(of: .black, in: end), "Black outside the view once it stops")
+    }
+
+    /// With Reduce Motion a screen can fade out in place of sliding, and UIKit calls it clear from the start.
+    @Test func aFadingViewIsBlackUntilItHasGone() async throws {
+        let screen = try Screen(Color.white)
+        defer { screen.close() }
+        let mail = UIHostingController(rootView: TestIcon.color.redactedMail().ignoresSafeArea().installsMailRedaction())
+        let place = CGRect(x: 20, y: 100, width: 80, height: 60)
+        mail.view.frame = place
+        screen.window.addSubview(mail.view)
+        let still = try await screen.shot { $0.share(of: .black, in: place) > 0.999 }
+        #expect(still.share(of: .black, in: place) > 0.999)
+
+        screen.window.layer.speed = 0.05
+        UIView.animate(withDuration: 1, delay: 0, options: .curveLinear) { mail.view.alpha = 0 }
+        let fading = try await screen.shot { _ in true }
+        #expect((mail.view.layer.presentation()?.opacity ?? 0) > 0, "The view had gone before the shot")
+        #expect(fading.share(of: .black, in: place) > 0.999, "The view shows while it fades")
+
+        screen.window.layer.speed = 1
+        let gone = try await screen.shot { $0.count(of: .black) == 0 }
+        #expect(gone.count(of: .black) == 0, "The black stays once the view has gone")
+    }
+}
+
+/// Whether a host's views have the redactor `Screen` installs.
+@MainActor
+@Observable
+private final class Marks {
+    var areInstalled = false
+}
+
+/// A screen of mail over another, in the page's colour, which can be shown and sent away again.
+@MainActor
+private struct Leaving {
+    @MainActor
+    @Observable
+    final class State {
+        var path: [ThreadRoute] = []
+        var showsCompose = false
+    }
+
+    let kind: MailScreenshotTests.LeavingScreen
+    let mail: MailModel
+    let thread: ThreadModel
+    let compose: ComposeModel
+    let state = State()
+
+    init(_ kind: MailScreenshotTests.LeavingScreen) throws {
+        self.kind = kind
+        let store = try MailStore.inMemory()
+        let page: MailScreenshotTests.FullPage = if case .preview(let page) = kind { page } else { .photo }
+        try store.apply(SyncBatch(
+            messages: [
+                Fixture.message("m1", thread: "t-photo", minutes: 0, from: Fixture.ada, subject: "A photo for you"),
+                Fixture.message("m2", thread: "t-page", minutes: 1, from: Fixture.bruno, subject: "This week on Hollow Lane"),
+            ],
+            bodyParts: [
+                "m1": [MessagePart(partID: "0", mimeType: "text/plain", text: "Here it is.", size: 11), page.part],
+                "m2": [MessagePart(partID: "0", mimeType: "text/html", text: Fixture.fullPage, size: Fixture.fullPage.utf8.count)],
+            ],
+            historyID: "100"))
+        let cache = FakeAttachmentCache(bytes: ["m1": ["1": page.bytes]])
+        mail = MailModel(store: store, syncer: ScriptedSyncer(), attachments: cache)
+        thread = openThread(kind == .thread ? "t-page" : "t-photo", in: store, attachments: cache)
+        compose = ComposeOpener(mail: mail).compose(nil)
+    }
+
+    func host(_ marks: Marks) -> some View { Host(leaving: self, state: state, marks: marks) }
+
+    func show() async throws {
+        switch kind {
+        case .preview:
+            let item = try #require(thread.messages.first)
+            await thread.opener.open(try #require(AttachmentRow.rows(messageID: item.id, parts: item.bodyParts).first))
+        case .thread:
+            state.path = [ThreadRoute(threadID: thread.threadID)]
+        case .compose:
+            let file = FileManager.default.temporaryDirectory.appending(path: "Leaving-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try MailScreenshotTests.FullPage.photo.bytes.write(to: file)
+            #expect(compose.attachFile(at: file))
+            state.showsCompose = true
+        }
+    }
+
+    func leave() {
+        switch kind {
+        case .preview: thread.opener.preview = nil
+        case .thread: state.path = []
+        case .compose: state.showsCompose = false
+        }
+    }
+
+    private struct Host: View {
+        let leaving: Leaving
+        @Bindable var state: State
+        let marks: Marks
+
+        var body: some View {
+            NavigationStack(path: $state.path) {
+                Group {
+                    if case .preview = leaving.kind { ThreadView(model: leaving.thread) } else { Text("Inbox") }
+                }
+                .navigationDestination(for: ThreadRoute.self) { _ in ThreadView(model: leaving.thread) }
+            }
+            .sheet(isPresented: $state.showsCompose) { ComposeView(model: leaving.compose) {} }
+            .transformEnvironment(\.mailRedactor) { if !marks.areInstalled { $0 = nil } }
+        }
+    }
+}
+
+private extension Screen {
+    /// Whether a sheet or a thread is on its way in or out.
+    var isMoving: Bool {
+        func moves(_ controller: UIViewController) -> Bool {
+            controller.isBeingPresented || controller.isBeingDismissed || controller.transitionCoordinator != nil
+                || controller.children.contains(where: moves) || controller.presentedViewController.map(moves) == true
+        }
+        return window.rootViewController.map(moves) == true
+    }
+
+    /// As `capture(until:)`, but measured by colour and place.
+    func shot(until accept: (Shot) -> Bool) async throws -> Shot {
+        var last: Shot?
+        let deadline = ContinuousClock.now + .seconds(10)
+        while last == nil || ContinuousClock.now < deadline {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+            let window = self.window
+            let attachment = BuggerScreenCapture.capture(scene: scene, includingWindow: { $0 === window })
+            let shot = try Shot(data: try #require(attachment?.data), width: window.bounds.width)
+            last = shot
+            if accept(shot) { break }
+        }
+        return try #require(last)
+    }
+}
+
+/// A capture's pixels, counted by colour in a part of the window.
+private struct Shot {
+    enum Colour { case black, page }
+
+    let data: Data
+    /// The colour of each pixel, or nil for any other.
+    private let colours: [Colour?]
+    private let columns: Int
+    private let rows: Int
+    private let scale: CGFloat
+
+    var pixelCount: Int { columns * rows }
+
+    /// `width` is the window's, in points.
+    init(data: Data, width: CGFloat) throws {
+        let image = try #require(UIImage(data: data)?.cgImage)
+        let (columns, rows) = (image.width, image.height)
+        let context = try #require(CGContext(
+            data: nil, width: columns, height: rows, bitsPerComponent: 8, bytesPerRow: columns * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: columns, height: rows))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        self.data = data
+        (self.columns, self.rows) = (columns, rows)
+        scale = CGFloat(columns) / width
+        colours = [Colour?](unsafeUninitializedCapacity: columns * rows) { buffer, count in
+            for i in 0..<columns * rows {
+                let red = pixels[i * 4], green = pixels[i * 4 + 1], blue = pixels[i * 4 + 2]
+                let colour: Colour? =
+                    if red < 8, green < 8, blue < 8 { .black }
+                    // The page's own, dimmed or behind a bar's glass too.
+                    else if red > 120, blue > 120, green < red / 2, green < blue / 2 { .page }
+                    else { nil }
+                buffer.initializeElement(at: i, to: colour)
+            }
+            count = columns * rows
+        }
+    }
+
+    /// The pixels of `colour` in `region`, in points, or in the whole shot.
+    func count(of colour: Colour, in region: CGRect? = nil) -> Int {
+        let area = pixelArea(region)
+        return colours.withUnsafeBufferPointer { colours in
+            var count = 0
+            for y in area.y {
+                for x in area.x where colours[y * columns + x] == colour { count += 1 }
+            }
+            return count
+        }
+    }
+
+    func share(of colour: Colour, in region: CGRect? = nil) -> Double {
+        let area = pixelArea(region)
+        return Double(count(of: colour, in: region)) / Double(max(area.x.count * area.y.count, 1))
+    }
+
+    private func pixelArea(_ region: CGRect?) -> (x: Range<Int>, y: Range<Int>) {
+        guard let region else { return (0..<columns, 0..<rows) }
+        func range(_ low: CGFloat, _ high: CGFloat, _ limit: Int) -> Range<Int> {
+            let start = min(max(Int((low * scale).rounded()), 0), limit)
+            return start..<max(start, min(Int((high * scale).rounded()), limit))
+        }
+        return (range(region.minX, region.maxX, columns), range(region.minY, region.maxY, rows))
+    }
+}
+
+private extension Fixture {
+    /// A page of `TestIcon.color`, longer than any screen.
+    static let fullPage = "<html><body style='margin:0;background:#ff00ff'><div style='height:3000px'>Hollow Lane</div></body></html>"
+}
