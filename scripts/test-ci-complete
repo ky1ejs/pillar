@@ -206,6 +206,10 @@ ui_limit_check() {
   # shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
   [ "$(grep -cxF 'TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-$DEFAULT_TIME_LIMIT}' "$2")" = 1 ] \
     || { echo "$2 doesn't apply its limit with exactly one line 'TIME_LIMIT=\${PILLAR_TEST_IOS_TIME_LIMIT:-\$DEFAULT_TIME_LIMIT}'"; return 1; }
+  # And the only line that assigns TIME_LIMIT, in any form: a later one would change the limit the run uses after
+  # --print-time-limit has printed (PILLAR-394).
+  [ "$(grep -Ev '^[[:space:]]*#' "$2" | grep -cE '(^|[^A-Za-z0-9_])TIME_LIMIT(\+|:)?=')" = 1 ] \
+    || { echo "$2 assigns TIME_LIMIT on more than one line, or not at all: the limit must be assigned once"; return 1; }
   # The step that runs the UI tests is the job's last, so nothing after it can hang past the script's own limit.
   grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
     /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inui = 0; next }
@@ -216,7 +220,7 @@ ui_limit_check() {
     || { echo "ui-tests in $1 has a step after the one that runs 'scripts/test-ios --ui-only': a hang there would end cancelled, which ci-complete accepts on main"; return 1; }
   # What the script says its mode's limit is, from its own mode table, not from a line of text that could stay while
   # the table changed (PILLAR-394).
-  script_limit=$(bash "$2" --print-time-limit --ui-only 2>/dev/null) || script_limit=""
+  script_limit=$(env -u PILLAR_TEST_IOS_TIME_LIMIT bash "$2" --print-time-limit --ui-only 2>/dev/null) || script_limit=""
   case "$script_limit" in
     "" | *[!0-9]* | 0) echo "$2 --print-time-limit --ui-only printed no limit this check can read: '$script_limit'"; return 1 ;;
   esac
@@ -259,6 +263,17 @@ cp "$CI_YML" "$tmp/ci.yml"
 sed 's/^TIME_LIMIT=\${PILLAR_TEST_IOS_TIME_LIMIT:-\$DEFAULT_TIME_LIMIT}$/TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-3000}/' "$TEST_IOS" >"$tmp/test-ios"
 cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with another line applying the limit is unchanged"
 ui_limit_fails "a copy of scripts/test-ios that applies a limit of 3000 s in place of the default" "doesn't apply its limit with exactly one line"
+# A second assignment of TIME_LIMIT after the line that applies the default, which --print-time-limit never reaches:
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^SIMCTL_LIMIT=.*$/&\
+TIME_LIMIT=3000/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a second TIME_LIMIT line is unchanged"
+ui_limit_fails "a copy of scripts/test-ios that assigns TIME_LIMIT a second time" "assigns TIME_LIMIT on more than one line"
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^SIMCTL_LIMIT=.*$/&\
+[ "$MODE" != ui-only ] || TIME_LIMIT=3000/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a mode-conditional TIME_LIMIT is unchanged"
+ui_limit_fails "a copy of scripts/test-ios that assigns TIME_LIMIT a second time for one mode" "assigns TIME_LIMIT on more than one line"
 # The mode table giving --ui-only the unit tests, whose limit is 3000 s, past the job's 2,700 s, while the line the check
 # once read still says 2400:
 sed 's/^  ui-only) SCHEME=Pillar-UIOnly UNIT=0 /  ui-only) SCHEME=Pillar-UIOnly UNIT=1 /' "$TEST_IOS" >"$tmp/test-ios"

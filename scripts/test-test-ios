@@ -1251,6 +1251,13 @@ for hang in "simctl list devices" "simctl list runtimes" "simctl create"; do
   pass "a hanging \"$hang\" is killed after its own limit, and the run fails naming it, with nothing left running"
 done
 
+# 0 is none, as for the other limits: no call is killed, and the run passes.
+PILLAR_SIMCTL_TIME_LIMIT=0 start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with PILLAR_SIMCTL_TIME_LIMIT=0 exited $status, not 0: $(cat "$tmp/out")"
+grep -qF "didn't end in" "$tmp/out" && fail "a run with PILLAR_SIMCTL_TIME_LIMIT=0 killed a simctl call: $(cat "$tmp/out")"
+pass "PILLAR_SIMCTL_TIME_LIMIT=0 means no limit on a simctl call"
+
 # The run's own time limit: during the unit tests, and during the builds, the run says where it was and stops
 # everything it started, with exit 124, well before CI's job limit.
 # limit_run <label> <phase> <pid file>...: waits for the run started before it to stop at its time limit.

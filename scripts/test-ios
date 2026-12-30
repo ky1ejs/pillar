@@ -52,8 +52,8 @@
 #                          job limits of 60 minutes, and 45 for the UI jobs, never cut it off.
 #   PILLAR_SIMCTL_TIME_LIMIT
 #                          Seconds one simctl call that lists simulators or runtimes, or creates a simulator, may
-#                          take while the simulator is set up (default: 180). A call past it is killed and the run
-#                          fails naming it, since the run's own time limit can't stop a call that hangs.
+#                          take while the simulator is set up (default: 180; 0 for none). A call past it is killed and the
+#                          run fails naming it, since the run's own time limit can't stop a call that hangs.
 #   PILLAR_UNIT_TEST_ALLOWANCE
 #                          Seconds one unit test may run (default: 300; 0 for none), as below.
 #   PILLAR_TEST_STOP_GRACE Seconds a process the run stops may take to end after SIGTERM before it gets SIGKILL
@@ -196,7 +196,7 @@ esac
 DEFAULT_TIME_LIMIT=3000
 [ "$UNIT" = 1 ] || DEFAULT_TIME_LIMIT=2400
 TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-$DEFAULT_TIME_LIMIT}
-if [ "$PRINT_TIME_LIMIT" = 1 ]; then echo "$DEFAULT_TIME_LIMIT"; exit 0; fi
+if [ "$PRINT_TIME_LIMIT" = 1 ]; then echo "$TIME_LIMIT"; exit 0; fi
 UNIT_ALLOWANCE=${PILLAR_UNIT_TEST_ALLOWANCE:-300}
 TEST_QUIET=${PILLAR_TEST_QUIET_SECONDS:-60}
 HOST_EVERY=${PILLAR_HOST_LOG_SECONDS:-60}
@@ -655,7 +655,7 @@ fi
 # seconds, failing the run with a message. Every other xcrun call goes through unchanged.
 xcrun() {
   case "${1:-} ${2:-}" in
-    "simctl list" | "simctl create") ;;
+    "simctl list" | "simctl create") [ "$SIMCTL_LIMIT" -gt 0 ] || { command xcrun "$@"; return; } ;;
     *) command xcrun "$@"; return ;;
   esac
   local out pid started=$SECONDS status=0
