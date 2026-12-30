@@ -533,6 +533,8 @@ enum Schema {
             // read.
             try db.alter(table: Table.homePage) { t in
                 t.add(column: "largerIconTries", .integer).notNull().defaults(to: 0)
+                // How many of the tries come 30 days after the one before, each a round of its own, and not a day.
+                t.add(column: "largerIconTriesLater", .integer).notNull().defaults(to: 0)
                 t.add(column: "largerIconAskedAt", .integer)
             }
             try db.execute(sql: """

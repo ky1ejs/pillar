@@ -29,6 +29,9 @@ struct TilePicture {
 
     /// The longest side of a picture the app keeps.
     private static let sideLimit = DomainIconImage.keptSide
+    /// The shortest longer side a tile's picture has. In a smaller one, the pixel or two that a smoothed edge takes could be a
+    /// calendar's tabs or a border that shows in the circle.
+    private static let smallestSide = 96
 
     /// Red, green and blue, from 0 to 255, and one unused.
     private typealias RGB = SIMD4<Int16>
@@ -40,7 +43,7 @@ struct TilePicture {
     private init?(_ picture: CGImage) {
         let longer = max(picture.width, picture.height), scale = min(1, Double(Self.sideLimit) / Double(longer))
         side = Int((Double(longer) * scale).rounded())
-        guard let context = Self.context(side: side) else { return nil }
+        guard side >= Self.smallestSide, let context = Self.context(side: side) else { return nil }
         let width = max(1, (Double(picture.width) * scale).rounded()), height = max(1, (Double(picture.height) * scale).rounded())
         context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: side, height: side))

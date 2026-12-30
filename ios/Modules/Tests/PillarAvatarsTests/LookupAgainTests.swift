@@ -909,6 +909,21 @@ struct LookupAgainTests {
         #expect(await side(fixture) == 32)
     }
 
+    /// The larger size never gets an answer, and the small icon comes from the day `day` on, for a company
+    /// new to the app. The first round has three days for both. The rest of the larger size's three come one in each later round.
+    @Test(arguments: [(0, [0, 1, 2]), (1, [0, 1, 2, 32]), (2, [0, 1, 2, 32, 62]), (3, [0, 1, 2, 32, 62, 92])], [nil, 7])
+    func theFirstRoundHasThreeDaysForBothSizes(company: (day: Int, asked: [Int]), openedEvery: Int?) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
+        fixture.fail([Self.small, Self.large])
+        try await fixture.sync(days: company.day)
+        fixture.answer(Self.small) { .image(TestIcon.png(32, 32)) }
+        try await fixture.sync(days: 365 - company.day, openingEvery: openedEvery)
+        for asked in [Self.page, Self.large, Self.small] { #expect(fixture.days(asked) == company.asked, "\(asked)") }
+        #expect(await side(fixture) == 32)
+    }
+
     /// Nor is one that ends as its mail is archived, or as the app is away long enough for the system to suspend it (decision
     /// 0170).
     @Test(arguments: ["archived", "left"])

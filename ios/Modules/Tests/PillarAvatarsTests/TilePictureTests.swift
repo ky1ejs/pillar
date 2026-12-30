@@ -69,7 +69,7 @@ struct TilePictureTests {
             $0.setFillColor(white)
             $0.fillEllipse(in: box(35, 35, 50, 50))
         },
-        "small": picture(32, 32) { tile(in: $0, side: 32, inset: 3.5, radius: 3) },
+        "as small as it may be": picture(96, 96) { tile(in: $0, side: 96, inset: 9.5, radius: 7) },
         "large": picture(900, 900) { tile(in: $0, side: 900, inset: 90, radius: 70) },
         "a pixel wider than high": picture(120, 119) { tile(in: $0, side: 119) },
     ]
@@ -216,6 +216,14 @@ struct TilePictureTests {
             fill($0, orange, box(10, 65, 100, 45))
         },
         "a pale tile": picture { fill($0, CGColor(srgbRed: 0.93, green: 0.94, blue: 0.96, alpha: 1), box(10, 10, 100, 100)) },
+        "a small calendar with two tabs": picture(32, 32) {
+            tile(in: $0, side: 32, inset: 3, radius: 2)
+            fill($0, teal, box(9, 29, 3, 1), box(20, 29, 3, 1))
+        },
+        "a small tile with a thin border": picture(32, 32) {
+            fill($0, CGColor(srgbRed: 0.75, green: 0.75, blue: 0.75, alpha: 1), box(2, 2, 28, 28))
+            tile(in: $0, side: 32, inset: 4, radius: 0)
+        },
         "a small square": picture { fill($0, teal, box(40, 40, 40, 40)) },
         "a tile with much beside it": picture {
             tile(in: $0, inset: 25)

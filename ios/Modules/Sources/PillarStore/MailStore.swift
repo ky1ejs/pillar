@@ -1416,16 +1416,21 @@ public final class MailStore: Sendable {
     /// Keeps what the home page of `mainDomain` gave to the request claimed at `claimedAt`. An icon is then the main domain's,
     /// as one at the usual paths is. Does nothing when that claim is gone, as it is after sign-out. `noneFrom` is as in
     /// `recordIconAnswer`. With `mayBeLarger`, the icon is a small one, and a larger one got no answer: this was the first of the
-    /// `largerIconLimit` lookups for it.
+    /// `largerIconLimit` lookups for it. As many of the others as the round had days before wait for later rounds.
     public func recordHomePageAnswer(
         _ result: DomainIconResult, mainDomain: String, claimedAt: Date, noneFrom: Date? = nil, mayBeLarger: Bool = false
     ) throws {
         try writer.write { db in
+            let daysBefore = try Int.fetchOne(
+                db, sql: "SELECT tries - (askedAt = ?) FROM \(Schema.Table.inboxLookup) WHERE domain = ?",
+                arguments: [claimedAt.millisecondsSince1970, mainDomain]) ?? 0
             try db.execute(sql: """
-                UPDATE \(Schema.Table.homePage) SET result = ?, askedAt = ?, largerIconTries = ?, largerIconAskedAt = ?
+                UPDATE \(Schema.Table.homePage)
+                SET result = ?, askedAt = ?, largerIconTries = ?, largerIconTriesLater = ?, largerIconAskedAt = ?
                 WHERE domain = ? AND askedAt = ?
                 """, arguments: [
                     result.rawValue, claimedAt.millisecondsSince1970, mayBeLarger ? Self.largerIconLimit - 1 : 0,
+                    min(daysBefore, Self.largerIconLimit - 1),
                     mayBeLarger ? claimedAt.millisecondsSince1970 : nil, mainDomain,
                     (noneFrom ?? claimedAt).millisecondsSince1970,
                 ])
@@ -1440,16 +1445,18 @@ public final class MailStore: Sendable {
     private static let largerIconLimit = 3
 
     /// Whether the icon kept of `mainDomain` may come larger from its home page (decision 0179), as one that an earlier version
-    /// took from there, and shows: a logo would come first. Not within a day of the last lookup for it.
+    /// took from there, and shows: a logo would come first. Not within a day of the last lookup for it, nor within 30 days if the
+    /// company has had the three days of its first round.
     private static func mayHaveLargerIcon(_ db: Database, _ mainDomain: String, at date: Date) throws -> Bool {
         let statement = try db.cachedStatement(sql: """
             SELECT EXISTS (
                 SELECT 1 FROM \(Schema.Table.homePage)
-                WHERE domain = ? AND largerIconTries > 0 AND ifnull(largerIconAskedAt, 0) <= ?)
+                WHERE domain = ? AND largerIconTries > 0
+                  AND ifnull(largerIconAskedAt, 0) <= iif(largerIconTries > largerIconTriesLater, ?, ?))
               AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.companyLogo) WHERE domain = ? AND hasLogo)
             """)
-        let dayBefore = date.addingTimeInterval(-iconRetryInterval).millisecondsSince1970
-        return try Bool.fetchOne(statement, arguments: [mainDomain, dayBefore, mainDomain]) == true
+        let times = [iconRetryInterval, inboxRoundInterval].map { date.addingTimeInterval(-$0).millisecondsSince1970 }
+        return try Bool.fetchOne(statement, arguments: [mainDomain, times[0], times[1], mainDomain]) == true
     }
 
     /// Whether the home page of `mainDomain` may be asked again at `date`, for mail from the opened `domain` at or below it, for
