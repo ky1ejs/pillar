@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Tests the download in scripts/generate-ios-project: on CI it fetches the pinned XcodeGen with curl before
+# scripts/test-ios's own time limit has started, so the call must carry a connect timeout and a time limit of its own,
+# or a download that hangs runs on to the job's limit, which GitHub reports as cancelled and keeps no log of
+# (PILLAR-394). A stand-in curl records its arguments and writes a file that isn't the release, so the run stops at the
+# SHA-256 check. scripts/test-dead-code checks the same for Periphery's download.
+#
+# Needs bash. scripts/test-scripts runs it. Exits 1 on the first failed check.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+# fetch_args SCRIPT: runs a copy of SCRIPT as on CI in a throwaway checkout, and prints the arguments of its curl call.
+fetch_args() {
+  local repo="$tmp/repo" status=0
+  rm -rf "$repo" "$tmp/curl.args"
+  mkdir -p "$repo/scripts" "$repo/ios" "$tmp/bin"
+  cp "$1" "$repo/scripts/generate-ios-project"
+  cat >"$tmp/bin/curl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >"$tmp/curl.args"
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = --output ]; then echo "not the release" >"\$2"; fi
+  shift
+done
+EOF
+  chmod +x "$tmp/bin/curl" "$repo/scripts/generate-ios-project"
+  PATH="$tmp/bin:$PATH" CI=true "$repo/scripts/generate-ios-project" >"$tmp/out" 2>&1 || status=$?
+  [ "$status" = 1 ] || fail "the run with a download that isn't the release exited $status, not 1: $(cat "$tmp/out")"
+  grep -q 'has SHA-256 .*, expected ' "$tmp/out" || fail "the run didn't stop at the SHA-256 check: $(cat "$tmp/out")"
+  [ -s "$tmp/curl.args" ] || fail "the run didn't call curl: $(cat "$tmp/out")"
+  cat "$tmp/curl.args"
+}
+
+# The number after FLAG in curl's arguments, or nothing.
+flag_value() { printf '%s\n' "$2" | awk -v f="$1" '{ for (i = 1; i < NF; i++) if ($i == f && $(i + 1) ~ /^[0-9]+$/ && $(i + 1) > 0) { print $(i + 1); exit } }'; }
+
+check_limits() {
+  local args connect max
+  args=$(fetch_args "$1")
+  connect=$(flag_value --connect-timeout "$args")
+  max=$(flag_value --max-time "$args")
+  [ -n "$connect" ] || fail "$2: curl has no --connect-timeout: $args"
+  [ -n "$max" ] || fail "$2: curl has no --max-time: $args"
+  [ -n "$(flag_value --retry-max-time "$args")" ] || fail "$2: curl has no --retry-max-time: $args"
+  pass "$2: the XcodeGen download has a connect timeout of $connect s and a time limit of $max s"
+}
+
+check_limits "$ROOT/scripts/generate-ios-project" "scripts/generate-ios-project"
+
+# A copy without each limit fails the check.
+for flag in --connect-timeout --max-time --retry-max-time; do
+  sed -E "s/ $flag [0-9]+//" "$ROOT/scripts/generate-ios-project" >"$tmp/copy"
+  cmp -s "$ROOT/scripts/generate-ios-project" "$tmp/copy" && fail "the copy without $flag is unchanged"
+  if (check_limits "$tmp/copy" "a copy without $flag") >"$tmp/copy.out" 2>&1; then
+    fail "a copy of scripts/generate-ios-project without $flag passed: $(cat "$tmp/copy.out")"
+  fi
+  grep -qF "curl has no $flag" "$tmp/copy.out" || fail "the copy without $flag failed for another reason: $(cat "$tmp/copy.out")"
+  pass "a copy of scripts/generate-ios-project without $flag fails the check"
+done

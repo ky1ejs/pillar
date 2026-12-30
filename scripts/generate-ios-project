@@ -25,7 +25,10 @@ fetch_xcodegen() {
     log "fetching XcodeGen $XCODEGEN_VERSION"
     rm -rf "$dir"
     mkdir -p "$dir"
-    curl --fail --silent --show-error --location --retry 3 --output "$dir/xcodegen.zip" "$XCODEGEN_URL"
+    # Every try has a limit of its own and so has the lot (about 8 minutes at most): this runs before test-ios's own
+    # time limit starts, so a download that hangs would run on to the job's limit, which GitHub reports as cancelled
+    # and keeps no log of (PILLAR-394).
+    curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 180 --retry-max-time 300 --output "$dir/xcodegen.zip" "$XCODEGEN_URL"
     local actual
     actual=$(shasum -a 256 "$dir/xcodegen.zip" | awk '{print $1}')
     if [ "$actual" != "$XCODEGEN_SHA256" ]; then

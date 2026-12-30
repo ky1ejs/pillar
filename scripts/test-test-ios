@@ -94,6 +94,12 @@ export PILLAR_UI_TEST_WORKERS=2
 # No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime, so test-ios makes a simulator and must delete it.
 cat >"$fake/xcrun" <<'EOF'
 #!/usr/bin/env bash
+# $FAKE_SIMCTL_HANG, the start of a simctl call's arguments, makes that call hang, in a sleep child of its own.
+if [ -n "${FAKE_SIMCTL_HANG:-}" ] && [[ "$*" == "$FAKE_SIMCTL_HANG"* ]]; then
+  sleep 600 &
+  echo "$!" >"$FAKE/hang.pid"
+  wait
+fi
 case "$*" in
   "--sdk iphonesimulator --show-sdk-version") echo 27.0 ;;
   "simctl list devices available -j") echo '{"devices": {}}' ;;
@@ -1222,6 +1228,28 @@ grep -qE '^test-ios: unit tests open: waiting\(\) for [0-9]+ s, stuck\(\) for [0
 tail -n 1 "$tmp/out" | grep -qE '^test-ios: the run was stopped: it reached its time limit of 4 s \(PILLAR_TEST_IOS_TIME_LIMIT\) in the phase "unit tests", with 2 unit tests open: waiting\(\) for [0-9]+ s, stuck\(\) for [0-9]+ s$' \
   || fail "the last line of a run past its time limit with two tests open doesn't name both: $(tail -n 3 "$tmp/out")"
 pass "a run past its time limit with two unit tests open names both in its report and its last line"
+
+# A simctl call that hangs while the simulator is set up runs where the run's time limit, a trap, can't stop it: the run
+# would go on to the job's own limit, which GitHub reports as cancelled with no log (job 162694851561). Each call that
+# lists or creates gets its own limit: the run fails, within seconds, naming the call, and starts no build.
+for hang in "simctl list devices" "simctl list runtimes" "simctl create"; do
+  FAKE_SIMCTL_HANG=$hang PILLAR_SIMCTL_TIME_LIMIT=2 TEST_IOS_MODE=--no-ui start pass
+  for _ in $(seq 200); do alive "$pid" || break; sleep 0.1; done
+  if alive "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    kill -KILL "$(cat "$FAKE/hang.pid" 2>/dev/null)" 2>/dev/null || true
+    fail "a hanging \"$hang\" didn't end the run within 20 seconds: $(cat "$tmp/out")"
+  fi
+  status=0 && wait "$pid" || status=$?
+  [ "$status" = 1 ] || fail "a hanging \"$hang\" ended the run with exit $status, not 1: $(cat "$tmp/out")"
+  { grep -qF "test-ios: error: \"xcrun $hang" "$tmp/out" && grep -qF "didn't end in 2 s (PILLAR_SIMCTL_TIME_LIMIT)" "$tmp/out"; } \
+    || fail "a hanging \"$hang\" ended the run without naming it: $(cat "$tmp/out")"
+  grep -q '^xcodebuild' "$CALLS" && fail "a run whose \"$hang\" hung went on to build: $(cat "$CALLS")"
+  [ -s "$FAKE/hang.pid" ] || fail "a hanging \"$hang\" was never reached: $(cat "$tmp/out")"
+  for _ in $(seq 20); do alive "$(cat "$FAKE/hang.pid")" || break; sleep 0.1; done
+  if alive "$(cat "$FAKE/hang.pid")"; then kill -KILL "$(cat "$FAKE/hang.pid")"; fail "a hanging \"$hang\" was left running"; fi
+  pass "a hanging \"$hang\" is killed after its own limit, and the run fails naming it, with nothing left running"
+done
 
 # The run's own time limit: during the unit tests, and during the builds, the run says where it was and stops
 # everything it started, with exit 124, well before CI's job limit.

@@ -258,6 +258,10 @@ fetch_refused() {
   [ "$status" = 2 ] || fail "$name: exited $status, want 2: $(cat "$tmp/err")"
   grep -q "releases/download/$PINNED/periphery-$PINNED-macos-arm64.zip" "$tmp/curl.args" ||
     fail "$name: it didn't download the pinned release"
+  # The download runs before anything else bounds the check, so it carries limits of its own (PILLAR-394).
+  grep -qE -- '--connect-timeout [1-9][0-9]* ' "$tmp/curl.args" || fail "$name: curl had no --connect-timeout: $(cat "$tmp/curl.args")"
+  grep -qE -- '--max-time [1-9][0-9]* ' "$tmp/curl.args" || fail "$name: curl had no --max-time: $(cat "$tmp/curl.args")"
+  grep -qE -- '--retry-max-time [1-9][0-9]* ' "$tmp/curl.args" || fail "$name: curl had no --retry-max-time: $(cat "$tmp/curl.args")"
   grep -q 'has SHA-256 .*, expected ' "$tmp/err" || fail "$name: no SHA-256 error: $(cat "$tmp/err")"
   [ ! -s "$tmp/periphery.args" ] || fail "$name: it scanned anyway"
   [ -z "$(ls "$repo/ios/build/tools" 2>/dev/null)" ] || fail "$name: the refused download was kept"

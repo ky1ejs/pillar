@@ -50,6 +50,10 @@
 #                          Seconds after the script starts at which it stops itself (default: 3000, 50 minutes, and
 #                          2400, 40 minutes, with --ui-only or --ui-and-launch; 0 for none), as below, so that CI's
 #                          job limits of 60 minutes, and 45 for the UI jobs, never cut it off.
+#   PILLAR_SIMCTL_TIME_LIMIT
+#                          Seconds one simctl call that lists simulators or runtimes, or creates a simulator, may
+#                          take while the simulator is set up (default: 180). A call past it is killed and the run
+#                          fails naming it, since the run's own time limit can't stop a call that hangs.
 #   PILLAR_UNIT_TEST_ALLOWANCE
 #                          Seconds one unit test may run (default: 300; 0 for none), as below.
 #   PILLAR_TEST_STOP_GRACE Seconds a process the run stops may take to end after SIGTERM before it gets SIGKILL
@@ -142,6 +146,10 @@ UPDATE_PACKAGES=0
 # Which tests run: all (no argument), no-ui (--no-ui), ui-only (--ui-only) or ui-and-launch (--ui-and-launch).
 MODE=all
 usage() { echo "usage: scripts/test-ios [--no-ui | --ui-only | --ui-and-launch | --update-packages]" >&2; exit 2; }
+# --print-time-limit, before a mode, prints that mode's default time limit in seconds and exits, with no tools needed.
+# The test of ci-complete asks it, so that the limit it checks is the one the mode table below gives the mode.
+PRINT_TIME_LIMIT=0
+if [ "${1:-}" = --print-time-limit ]; then PRINT_TIME_LIMIT=1; shift; fi
 [ $# -le 1 ] || usage
 case "${1:-}" in
   "") ;;
@@ -167,7 +175,7 @@ esac
 log() { echo "test-ios: $*" >&2; }
 die() { echo "test-ios: error: $*" >&2; exit 1; }
 
-for tool in xcodebuild xcrun jq pgrep; do
+[ "$PRINT_TIME_LIMIT" = 1 ] || for tool in xcodebuild xcrun jq pgrep; do
   command -v "$tool" >/dev/null || die "$tool isn't on PATH."
 done
 
@@ -188,13 +196,17 @@ esac
 DEFAULT_TIME_LIMIT=3000
 [ "$UNIT" = 1 ] || DEFAULT_TIME_LIMIT=2400
 TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-$DEFAULT_TIME_LIMIT}
+if [ "$PRINT_TIME_LIMIT" = 1 ]; then echo "$DEFAULT_TIME_LIMIT"; exit 0; fi
 UNIT_ALLOWANCE=${PILLAR_UNIT_TEST_ALLOWANCE:-300}
 TEST_QUIET=${PILLAR_TEST_QUIET_SECONDS:-60}
 HOST_EVERY=${PILLAR_HOST_LOG_SECONDS:-60}
 # 30 s for a stopped process to end before it is killed, so that a stop ends the run within about a minute.
 STOP_GRACE=${PILLAR_TEST_STOP_GRACE:-30}
+# The most seconds one simctl call that lists or creates may take while the simulator is set up (see xcrun below).
+SIMCTL_LIMIT=${PILLAR_SIMCTL_TIME_LIMIT:-180}
 for setting in "PILLAR_TEST_IOS_TIME_LIMIT=$TIME_LIMIT" "PILLAR_UNIT_TEST_ALLOWANCE=$UNIT_ALLOWANCE" \
-    "PILLAR_TEST_QUIET_SECONDS=$TEST_QUIET" "PILLAR_HOST_LOG_SECONDS=$HOST_EVERY" "PILLAR_TEST_STOP_GRACE=$STOP_GRACE"; do
+    "PILLAR_TEST_QUIET_SECONDS=$TEST_QUIET" "PILLAR_HOST_LOG_SECONDS=$HOST_EVERY" "PILLAR_TEST_STOP_GRACE=$STOP_GRACE" \
+    "PILLAR_SIMCTL_TIME_LIMIT=$SIMCTL_LIMIT"; do
   case "${setting#*=}" in
     "" | *[!0-9]* | 0?*) die "${setting%%=*} must be a whole number of seconds, not \"${setting#*=}\"." ;;
   esac
@@ -635,6 +647,37 @@ if [ "$TIME_LIMIT" -gt 0 ]; then
   (sleep "$limit_left" && kill -USR1 $$) </dev/null >/dev/null 2>&1 &
   LIMIT_PID=$!
 fi
+
+# The run's time limit is a trap, which bash runs only after the foreground command it is waiting for ends, so a
+# simctl call that hangs while the simulator is set up would run on to the job's own limit, which GitHub reports as
+# cancelled and keeps no log of (job 162694851561, 60 minutes, 2026-12-29). So the calls that list and create run
+# in the background here, as a wrapper of xcrun, and are killed with what they started after PILLAR_SIMCTL_TIME_LIMIT
+# seconds, failing the run with a message. Every other xcrun call goes through unchanged.
+xcrun() {
+  case "${1:-} ${2:-}" in
+    "simctl list" | "simctl create") ;;
+    *) command xcrun "$@"; return ;;
+  esac
+  local out pid started=$SECONDS status=0
+  out=$(mktemp "${TMPDIR:-/tmp}/test-ios-simctl.XXXXXX")
+  command xcrun "$@" >"$out" </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - started)) -ge "$SIMCTL_LIMIT" ]; then
+      # shellcheck disable=SC2046 # one pid a word
+      kill -KILL $(tree_pids "$pid") 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      rm -f "$out"
+      echo "test-ios: error: \"xcrun $*\" didn't end in $SIMCTL_LIMIT s (PILLAR_SIMCTL_TIME_LIMIT) while the simulator was set up, so it was killed." >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  wait "$pid" || status=$?
+  cat "$out"
+  rm -f "$out"
+  return "$status"
+}
 
 phase "setting up the simulator"
 phase_start=$SECONDS
