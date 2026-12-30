@@ -16,6 +16,6 @@
 
 **Alternative.** Merging a duplicate into the field it is already in, or removing it from the other: surprising, as it moves what the person wrote. Showing the message as an error: it blocks nothing, and the address is there.
 
-**Limits.** A name given with a pasted address isn't kept with the draft, so a reopened draft shows it only if the lookup knows it (0104). A name with an unquoted comma (`Chen, Maya <maya@example.com>`) reads as two entries. An entry still being typed when the draft was kept reopens as that field's entry, not a chip, so the duplicate check runs when it is committed (PILLAR-350).
+**Limits.** A name given with a pasted address isn't kept with the draft, so a reopened draft shows it only if the lookup knows it (0104). A name with an unquoted comma (`Chen, Maya <maya@example.com>`) reads as two entries.
 
 **Reopen if.** Gmail or the send needs a name kept with each recipient.

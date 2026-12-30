@@ -229,6 +229,7 @@ struct ComposeModelTests {
         let drafts = DraftStore.temporary()
         let first = try model(drafts: drafts)
         first.subject = "Hi"
+        first.focusMoved(to: .to)
         first.setEntry(.to, "dev@example.com,")
         for character in typed { first.setEntry(.to, first.list(.to).entry + String(character)) }
         first.focusMoved(to: .subject)
@@ -292,6 +293,58 @@ struct ComposeModelTests {
         #expect(sent.mail.to.map(\.address) == ["maya@example.com"])
         #expect(sent.mail.cc.isEmpty)
         #expect(reopened.notice == .init(field: .cc, text: "MAYA@example.com is already in To"))
+    }
+
+    /// A kept draft of `kind` with To's chip `to` and Cc's entry `ccEntry` uncommitted.
+    private func keptDraft(_ kind: Draft.Kind, to: String, ccEntry: String) -> Draft {
+        let threading = kind == .forward ? nil : Draft.Threading(
+            threadID: "t1", inReplyTo: "<m1@mail.example.com>", references: ["<m1@mail.example.com>"])
+        return Draft(
+            id: UUID(), to: to, cc: ccEntry, subject: kind == .forward ? "Fwd: Spring fair" : "Re: Spring fair",
+            body: "See you there.", kind: kind, threading: threading, toChips: [to], ccChips: [ccEntry], bccChips: [],
+            ccEntryAt: 0)
+    }
+
+    /// PILLAR-350, review 6557618806: a kept reply, reply all or forward opens with its uncommitted Cc entry as it
+    /// was kept, with no message, after the cursor's first placement in Body or To. Send then drops the duplicate.
+    @Test(arguments: [Draft.Kind.reply, .replyAll, .forward])
+    func aKeptReplyOrForwardKeepsItsEntryWhenTheCursorIsPlaced(_ kind: Draft.Kind) async throws {
+        let sender = FakeMailSender()
+        let model = try model(sender: sender, draft: keptDraft(kind, to: "maya@example.com", ccEntry: "MAYA@example.com"))
+        let opening = try #require(model.openingField)
+        #expect(opening != .cc)
+        model.focusMoved(to: opening)
+        #expect(model.list(.cc).entry == "MAYA@example.com", "The \(kind)'s kept entry was committed on open")
+        #expect(model.list(.cc).chips.isEmpty)
+        #expect(model.list(.to).chips.map(\.text) == ["maya@example.com"])
+        #expect(model.notice == nil, "The \(kind) opened with a message")
+
+        await model.send()
+
+        let sent = try #require(sender.sent.first)
+        #expect(sent.mail.to.map(\.address) == ["maya@example.com"])
+        #expect(sent.mail.cc.isEmpty)
+    }
+
+    /// PILLAR-350, review 6557618806: a kept reply's invalid Cc entry stays the entry after the cursor goes to the
+    /// body, and Send stays off.
+    @Test func aKeptReplysInvalidEntryStaysTheEntryWhenTheCursorIsPlaced() throws {
+        let model = try model(draft: keptDraft(.reply, to: "ada@example.com", ccEntry: "bob@"))
+        model.focusMoved(to: model.openingField)
+        #expect(model.list(.cc).entry == "bob@")
+        #expect(model.list(.cc).chips.isEmpty)
+        #expect(model.notice == nil)
+        #expect(!model.canSend)
+    }
+
+    /// The cursor leaving a field commits that field's entry, a kept one too, with the duplicate check.
+    @Test func leavingAKeptEntrysFieldCommitsIt() throws {
+        let model = try model(draft: keptDraft(.reply, to: "maya@example.com", ccEntry: "MAYA@example.com"))
+        model.focusMoved(to: .body)
+        model.focusMoved(to: .cc)
+        model.focusMoved(to: .body)
+        #expect(model.list(.cc).entry.isEmpty && model.list(.cc).chips.isEmpty)
+        #expect(model.notice == .init(field: .cc, text: "MAYA@example.com is already in To"))
     }
 
     /// PILLAR-350: an entry being typed at a chip's place, as when the chip is edited, reopens at that place.

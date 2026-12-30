@@ -524,11 +524,13 @@ public final class ComposeModel: Identifiable {
     /// The cursor moved to `field`, or out of every field: the Cc and Bcc rows close again once both are empty and
     /// neither has the cursor. The row the cursor leaves hides then if `staysWithoutCursor(_:)` is false for it.
     ///
-    /// A recipient field the cursor leaves turns its entry into a chip, and a chip selected in it is no longer.
+    /// A recipient field the cursor leaves turns its entry into a chip, and a chip selected in it is no longer. Only
+    /// that field: a kept draft's entry in a field the cursor hasn't been in stays the entry (PILLAR-350).
     public func focusMoved(to field: Field?) {
+        let left = focused
         focused = field
-        for other in [Field.to, .cc, .bcc] where other != field {
-            if !list(other).entry.isEmpty { commitEntry(other) }
+        if let left, left != field, [Field.to, .cc, .bcc].contains(left), !list(left).entry.isEmpty {
+            commitEntry(left)
         }
         if let selected = selectedChip, !list(field ?? .subject).chips.contains(where: { $0.id == selected }) {
             selectedChip = nil
