@@ -1021,15 +1021,17 @@ struct ComposeModelTests {
     @Test func suggestionsLeaveOutAddressesAlreadyInTheMail() async throws {
         let maya = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
         let may = RecipientSuggestion(name: "May Patel", address: "may@example.com")
-        let model = try model(suggest: { _ in [maya, may] })
+        let mark = RecipientSuggestion(name: "Mark Ortiz", address: "mark@example.com")
+        let model = try model(suggest: { _ in [maya, may, mark] })
         model.setEntry(.cc, "maya@example.com,")
         model.focusMoved(to: .to)
         model.setEntry(.to, "ma")
         try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
-        #expect(model.suggestions == [may], "A suggestion repeated an address in Cc")
+        #expect(model.suggestions == [may, mark], "A suggestion repeated an address in Cc")
         model.setEntry(.to, "may@example.com,")
         model.setEntry(.to, "ma")
-        try await waitForCompose("the suggestions to go") { model.suggestions.isEmpty }
-        #expect(model.suggestions.isEmpty)
+        try await waitForCompose("the person in neither field", seen: { "It suggests \(model.suggestions)." }) {
+            model.suggestions == [mark]
+        }
     }
 }

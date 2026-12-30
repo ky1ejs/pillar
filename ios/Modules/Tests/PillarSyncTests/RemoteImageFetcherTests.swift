@@ -97,7 +97,7 @@ struct RemoteImageFetcherTests {
                                               body: gzip)
         defer { listener.stop() }
         await #expect(throws: RemoteImageFetcher.Failure.encoded) {
-            _ = try await RemoteImageFetcher.SessionTransport().open(listener.request, trackers: trackers)
+            _ = try await openPatiently(listener)
         }
         #expect(listener.asked.lowercased().contains("accept-encoding: identity"), "\(listener.asked)")
     }
@@ -107,12 +107,22 @@ struct RemoteImageFetcherTests {
     @Test func theTransportStopsAtTheByteLimit() async throws {
         let listener = try await BodyListener(headers: "Content-Type: image/png\r\n", body: Data(count: 24 << 20))
         defer { listener.stop() }
-        let (_, body) = try await RemoteImageFetcher.SessionTransport().open(listener.request, trackers: trackers)
+        let (_, body) = try await openPatiently(listener)
         var read = 0
         await #expect(throws: RemoteImageFetcher.Failure.tooLarge) {
             for try await chunk in body { read += chunk.count }
         }
         #expect(read <= RemoteImageFetcher.byteLimit, "Passed on \(read) bytes")
+    }
+
+    /// Opens `listener`'s image on the app's own transport, with 60 seconds in place of the app's 30, which busy tests
+    /// beside this one can use up.
+    private func openPatiently(_ listener: BodyListener) async throws
+        -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>) {
+        var request = listener.request
+        request.timeoutInterval = 60
+        let transport = RemoteImageFetcher.SessionTransport(configuration: RemoteImageFetcher.configuration(timeLimit: 60))
+        return try await transport.open(request, trackers: trackers)
     }
 }
 

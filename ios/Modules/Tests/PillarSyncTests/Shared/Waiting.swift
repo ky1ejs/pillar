@@ -1,19 +1,18 @@
 import Synchronization
 import Testing
 
-/// Waits for `condition` until the test's time limit, however slow the machine, so only for a suite that has one. The
-/// limit cancels the test: the wait then fails it, saying what it waited for.
+/// Waits for `condition`, for up to 60 seconds (decision 0176). A wait in vain ends the test there, saying what it waited
+/// for.
 func wait(
     for what: String, isolation: isolated (any Actor)? = #isolation, sourceLocation: SourceLocation = #_sourceLocation,
     until condition: () async throws -> Bool
 ) async throws {
+    let deadline = ContinuousClock.now + .seconds(60)
     while try await !condition() {
-        do {
-            try await Task.sleep(for: .milliseconds(10))
-        } catch {
-            Issue.record("Waited in vain for \(what).", sourceLocation: sourceLocation)
-            throw error
-        }
+        try #require(
+            !Task.isCancelled && ContinuousClock.now < deadline, "Waited in vain for \(what).",
+            sourceLocation: sourceLocation)
+        try? await Task.sleep(for: .milliseconds(10))
     }
 }
 
