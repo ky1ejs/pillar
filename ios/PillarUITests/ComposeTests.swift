@@ -824,7 +824,8 @@ final class ComposeTests: XCTestCase {
         let app = start(gmail: "fixture")
         openCompose(app)
         let all = "ada@example.com, bruno@example.com, cleo@example.com"
-        type(app, all, into: "compose-to")
+        // The comma commits the last address: an uncommitted entry reopens as the entry, not a chip (0184).
+        type(app, all + ",", into: "compose-to")
         app.buttons["compose-cancel"].tap()
         app.buttons["Keep Draft"].tap()
         XCTAssertTrue(element(app, "compose-view").disappears(within: 5))
