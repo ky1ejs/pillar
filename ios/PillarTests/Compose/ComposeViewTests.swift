@@ -1,5 +1,6 @@
 import ComposeFeature
 import Foundation
+import PillarAvatars
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -139,23 +140,26 @@ struct ComposeViewTests {
 /// `render(_:)`, which takes its window down at once, this keeps the view installed, so its tasks, focus and
 /// `onChange` handlers run as the test drives it.
 @MainActor
-private final class ComposeScreen {
+final class ComposeScreen {
     let model: ComposeModel
-    private let window: UIWindow
+    let window: UIWindow
     private let previousKey: UIWindow?
     private let setAutomation: @convention(c) (Int32) -> Void
     private let automationWasOn: Int32
 
-    /// A new mail on the fixture's send-as list, with the cursor in To, where the sheet puts it on open. Put there by
-    /// the test too: the sheet's own opening focus (`placeCursor`) is set on its first turn, before the field is
-    /// focusable, and in a window where nothing else changes it lands only at the next update, which a tap would
-    /// make, and the late focus in To would then close the rows the tap opened.
+    /// A new mail on `store`, or else the fixture's send-as list, with what its avatars show (`photos`, `icons`) and the
+    /// cursor in To, where the sheet puts it on open. Put there by the test too: the sheet's own opening focus
+    /// (`placeCursor`) is set on its first turn, before the field is focusable, and in a window where nothing else
+    /// changes it lands only at the next update, which a tap would make, and the late focus in To would then close the
+    /// rows the tap opened.
     /// It takes the key window's turn (`KeyWindowTurn`), which `close()` gives back.
-    static func newMail() async throws -> ComposeScreen {
-        let model = ComposeOpener.newMail(on: try ComposeFixture.store())
+    static func newMail(
+        on store: MailStore? = nil, photos: ContactPhotos? = nil, icons: DomainIcons? = nil
+    ) async throws -> ComposeScreen {
+        let model = ComposeOpener.newMail(on: try store ?? ComposeFixture.store())
         await KeyWindowTurn.take()
         let screen: ComposeScreen
-        do { screen = try ComposeScreen(model: model) } catch { KeyWindowTurn.give(); throw error }
+        do { screen = try ComposeScreen(model: model, photos: photos, icons: icons) } catch { KeyWindowTurn.give(); throw error }
         var ready = false
         defer { if !ready { screen.close() } }
         #expect(model.openingField == .to)
@@ -165,7 +169,7 @@ private final class ComposeScreen {
         return screen
     }
 
-    init(model: ComposeModel) throws {
+    private init(model: ComposeModel, photos: ContactPhotos?, icons: DomainIcons?) throws {
         self.model = model
         // SwiftUI makes accessibility elements only while something asks for them: turn on what UI tests turn on.
         let library = try #require(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
@@ -179,7 +183,9 @@ private final class ComposeScreen {
         previousKey = scene.keyWindow
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        window.rootViewController = UIHostingController(rootView: ComposeView(model: model, onClose: {}))
+        window.rootViewController = UIHostingController(
+            rootView: ComposeView(model: model, onClose: {}).environment(\.contactPhotos, photos)
+                .environment(\.domainIcons, icons))
         // Key, so a field can take the cursor.
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
