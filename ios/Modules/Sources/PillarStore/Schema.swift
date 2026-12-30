@@ -58,6 +58,7 @@ enum Schema {
     static let lookupsAgain = "company pictures: a main domain without one is looked up again"
     static let logosReadAgain = "company pictures: the logos an earlier reader refused are asked for again"
     static let largerIcons = "company pictures: an icon that a home page named is looked for at a larger size, once"
+    static let logosReadOnceMore = "company pictures: the logos refused for gradients, strokes or gzip are asked for again"
 
     /// Brings `writer` up to date. A store that has not yet run v3 is migrated to v2 first, so that, if it holds a
     /// history id (a finished sync), `finishedSync` records that before v3 drops the id. The record and the
@@ -543,10 +544,13 @@ enum Schema {
                 """)
         }
 
+        // For gradients, strokes and gzip (decision 0185).
+        migrator.registerMigration(logosReadOnceMore, migrate: askAgainForLogos)
+
         return migrator
     }
 
-    /// The logo reader takes files it refused before (decision 0180), and a refused logo is kept as none is.
+    /// The logo reader takes files it refused before (decisions 0180 and 0185), and a refused logo is kept as none is.
     private static func askAgainForLogos(_ db: Database) throws {
         // Each main domain without a picture starts a round, as in `lookupsAgain`, with nothing noted of a logo asked for
         // again since.

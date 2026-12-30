@@ -63,7 +63,7 @@ public struct FakeDomainIconTransport: RemoteImageTransport {
 }
 
 /// The fake-data mode's logo records: three made-up companies publish a logo, each at `files.example.com`. The app refuses
-/// Brackenbury's for its gradient (decision 0135). With `--pillar-fake-icons=unreachable`, no record can be looked up.
+/// Brackenbury's for a stroke along a line (decision 0185). With `--pillar-fake-icons=unreachable`, no record can be looked up.
 public struct FakeCompanyLogos: CompanyLogoRecords {
     private let isReachable: Bool
 
@@ -101,16 +101,13 @@ public struct FakeCompanyLogos: CompanyLogoRecords {
         </svg>
         """
 
-    /// The mallet of its website's icon, on a gradient.
+    /// The mallet of its website's icon, its handle a line.
     private static let brackenbury = """
         <svg version="1.2" baseProfile="tiny-ps" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90">
           <title>Brackenbury Tools</title>
-          <defs>
-            <linearGradient id="a"><stop offset="0" stop-color="#6a3fa0"/><stop offset="1" stop-color="#b03fa0"/></linearGradient>
-          </defs>
-          <rect width="90" height="90" fill="url(#a)"/>
+          <rect width="90" height="90" fill="#b03fa0"/>
           <path fill="#f4e9d0" d="M24 22h42v20h-42z"/>
-          <path fill="#e0a92e" d="M41 42h8v28h-8z"/>
+          <path stroke="#e0a92e" stroke-width="8" d="M45 42v28"/>
         </svg>
         """
 
