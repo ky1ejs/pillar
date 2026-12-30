@@ -55,7 +55,8 @@ struct ComposeViewTests {
         try screen.tap(ComposeView.ID.copyFields)
         try await screen.until("the tap puts the cursor in Cc") { screen.cursor == ComposeView.ID.cc }
         try await screen.type("cleo@example.com, dev@example.com")
-        #expect(screen.model.list(.cc).entries == ["cleo@example.com", "dev@example.com"])
+        let cc = screen.model.list(.cc)
+        #expect((cc.chips.map(\.text) + [cc.entry]).filter { !$0.isEmpty } == ["cleo@example.com", "dev@example.com"])
         #expect(screen.model.notice == nil, "One insert was read twice")
         #expect(screen.text(of: ComposeView.ID.cc) == screen.model.list(.cc).entry)
     }
