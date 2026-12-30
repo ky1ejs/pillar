@@ -14,10 +14,12 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct RecipientChipFieldTests {
     /// The field renders with chips of every kind, a selected one too, at Accessibility Large and the default size.
-    /// A long address's chip stays one line at the default size, and wraps rather than being cut at Accessibility Large.
+    /// Where a short address just fits on one line, a long one's chip stays one line at the default size, and wraps
+    /// rather than being cut at Accessibility Large.
     @Test(arguments: [DynamicTypeSize.large, .accessibility3])
     func theChipFieldRenders(_ size: DynamicTypeSize) throws {
-        let short = try height(of: "a@example.com", size), long = try height(of: "spring.fair.team@example.com", size)
+        let width = try oneLineWidth("a@example.com", size), short = try height(of: "a@example.com", size, width)
+        let long = try height(of: "spring.fair.team@example.com", size, width)
         #expect(size.isAccessibilitySize ? long > short : long == short, "\(size): \(short) and \(long) pt")
         let model = ComposeOpener.newMail(on: try ComposeFixture.store())
         model.focusMoved(to: .to)
@@ -27,6 +29,21 @@ struct RecipientChipFieldTests {
             RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { TextField("To", text: .constant("")) }
                 .environment(\.dynamicTypeSize, size))
         try render(ComposeView(model: model, onClose: {}).environment(\.dynamicTypeSize, size))
+    }
+
+    /// In a field a little too narrow for its one line, a short address's chip shows all of it on two lines, uncut.
+    @Test func aShortAddressWrapsWholeWhereOneLineDoesntFit() throws {
+        let address = "a@example.com", size = DynamicTypeSize.accessibility3, width = try oneLineWidth(address, size) - 4
+        #expect(abs(try height(of: address, size, width) - (2 * chipLineHeight(size) + 4)) <= 1, "Not two lines")
+        let model = ComposeOpener.newMail(on: try ComposeFixture.store())
+        model.setEntry(.to, "\(address), ")
+        func image(_ view: some View) throws -> Data {
+            try #require(ImageRenderer(content: view.frame(width: width, height: 400, alignment: .topLeading)
+                .environment(\.dynamicTypeSize, size)).uiImage?.pngData())
+        }
+        let chip = try image(RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() })
+        let letters = address.map(String.init).joined(separator: "\u{200B}")
+        #expect(try chip == image(ReferenceChip(address: address, size: size) { Text(letters) }))
     }
 
     /// A wrapped address shows no hyphen it doesn't have: at a width that fits `mchen@studio.exam-`, the chip draws
@@ -97,12 +114,18 @@ struct RecipientChipFieldTests {
         #expect(chip == reference)
     }
 
-    /// The height of a 350-pt field holding one chip of `address`.
-    private func height(of address: String, _ size: DynamicTypeSize) throws -> CGFloat {
+    /// The width at which `address`'s chip just fits on one line. Measured, since simulators differ in a line's height.
+    private func oneLineWidth(_ address: String, _ size: DynamicTypeSize) throws -> CGFloat {
+        let text = ImageRenderer(content: Text(address).fixedSize().environment(\.dynamicTypeSize, size))
+        return try #require(text.uiImage).size.width + 2 + ReferenceChip<Text>.around(size)
+    }
+
+    /// The height of a field `width` points wide holding one chip of `address`.
+    private func height(of address: String, _ size: DynamicTypeSize, _ width: CGFloat) throws -> CGFloat {
         let model = ComposeOpener.newMail(on: try ComposeFixture.store())
         model.setEntry(.to, "\(address), ")
         let field = RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() }
-        return try #require(ImageRenderer(content: field.frame(width: 350).environment(\.dynamicTypeSize, size)).uiImage)
+        return try #require(ImageRenderer(content: field.frame(width: width).environment(\.dynamicTypeSize, size)).uiImage)
             .size.height
     }
 }

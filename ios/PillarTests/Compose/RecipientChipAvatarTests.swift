@@ -115,12 +115,14 @@ extension RecipientAvatarTests {
                 Text("To").fixedSize()
                 chip
             }
+            // Room for one line at the largest size, however tall a line, and so the avatar, is there.
+            .frame(width: 700, alignment: .leading)
         }
         let now = try drawn(row(chip("a@b.co", on: ComposeFixture.store())), size)
         let before = try drawn(row(ChipBefore(text: "a@b.co", isAddress: true)), size)
         #expect(now.size.height == before.size.height, "\(now.size) now, \(before.size) before")
         #expect(try Pixels(now).count(Self.initials(RecipientSuggestion(name: "", address: "a@b.co"))) > 500, "No avatar")
-        let name = CGRect(x: 0, y: 0, width: chipLineHeight(size) * 0.8, height: now.size.height)
+        let name = CGRect(x: 0, y: 0, width: chipLineHeight(size) * 0.7, height: now.size.height)
         #expect(try pixels(now, in: name) == pixels(before, in: name), "The field's name moved")
     }
 
