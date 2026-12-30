@@ -168,9 +168,9 @@ public final class ComposeModel: Identifiable {
         from = draft.from
         // Every entry a draft holds is a chip, the invalid ones too: one written before chips (PILLAR-208) holds
         // the same text a draft holds now.
-        toList = RecipientList(text: draft.to).committed()
-        ccList = RecipientList(text: draft.cc).committed()
-        bccList = RecipientList(text: draft.bcc).committed()
+        toList = RecipientList(draftText: draft.to)
+        ccList = RecipientList(draftText: draft.cc)
+        bccList = RecipientList(draftText: draft.bcc)
         subject = draft.subject
         body = draft.body
         attachments = draft.attachments
@@ -313,6 +313,15 @@ public final class ComposeModel: Identifiable {
         let name: String?
     }
 
+    /// The chips a kept draft's recipient text holds, in order. The text is its chips joined by a comma, so a chip
+    /// that was pasted with spaces or a comma, such as `Bob <not an address>`, is read as a pasted list is, which keeps
+    /// it whole. A draft written before chips (PILLAR-208) read every white space as a separator, and still does
+    /// where reading it as a pasted list would give an address a name, as `Bob <bob@example.com>`: no chip holds one.
+    nonisolated static func draftEntries(_ text: String) -> [String] {
+        let pasted = pastedRecipients(text)
+        return pasted.contains { $0.name != nil } ? entries(text) : pasted.map(\.text)
+    }
+
     /// The entries of a pasted list, in order. They are separated by commas, semicolons, white space and line breaks,
     /// except inside double quotes and angle brackets. An entry is a plain address, `Name <address>` or
     /// `"Name" <address>`, where the name may hold commas, spaces and other words; the name is kept apart from the
@@ -425,8 +434,8 @@ public final class ComposeModel: Identifiable {
         switch field {
         case .to, .body: true
         case .subject: showsSubjectWithoutCursor
-        case .cc: showsCopyFields || !invalidRecipients(.cc).isEmpty || (!isEditable && !ccList.entries.isEmpty)
-        case .bcc: showsCopyFields || !invalidRecipients(.bcc).isEmpty || (!isEditable && !bccList.entries.isEmpty)
+        case .cc: showsCopyFields || notice?.field == .cc || !invalidRecipients(.cc).isEmpty || (!isEditable && !ccList.entries.isEmpty)
+        case .bcc: showsCopyFields || notice?.field == .bcc || !invalidRecipients(.bcc).isEmpty || (!isEditable && !bccList.entries.isEmpty)
         }
     }
 
@@ -1296,6 +1305,11 @@ public struct RecipientList: Equatable, Sendable {
     /// The field as `text` reads: every entry before its last separator a chip, and the text after it the entry.
     init(text: String) {
         type(text)
+    }
+
+    /// A kept draft's field, every entry a chip (`ComposeModel.draftEntries(_:)`), the invalid ones too.
+    init(draftText: String) {
+        for entry in ComposeModel.draftEntries(draftText) { insertChip(entry) }
     }
 
     /// Every chip's text, with the entry at its place if it has any: what the mail is sent to.
