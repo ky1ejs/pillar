@@ -21,7 +21,7 @@ public protocol CompanyLogoRecords: Sendable {
 /// sender's domain, then each parent below the main domain, until a host has one (decisions 0109 and 0131). Each host is
 /// asked once, for every domain at or below it, and what it answered is kept until sign-out: the result in the store, the
 /// icon in a folder of its own. Only a main domain that gave no picture is looked up again for mail in the inbox, 30 days
-/// later (decision 0174), and one whose icon an earlier version took from its home page at a small size, once (decision 0179).
+/// later (decision 0174), and one whose home page gave a small icon that may come larger, on three days at most (decision 0179).
 @Observable @MainActor
 public final class DomainIcons {
     /// Changes when an icon lands on disk or all are removed, so avatars on screen look again.
@@ -97,6 +97,8 @@ public final class DomainIcons {
     @ObservationIgnored private var shownHosts: [String: String] = [:]
     /// How many icons took the place of another. One read from disk meanwhile may be the old one.
     @ObservationIgnored private var replacements = 0
+    /// The pictures being read from disk, by file, each for every row that needs it meanwhile, with the cache's generation.
+    @ObservationIgnored private var reads: [URL: (generation: Int, picture: Task<CGImage?, Never>)] = [:]
 
     public convenience init(
         store: MailStore, fetcher: DomainIconFetcher, logoRecords: (any CompanyLogoRecords)? = nil, folder: URL,
@@ -216,7 +218,7 @@ public final class DomainIcons {
         let date = now(), start = await absences
         do {
             if try await lookForLargerIcon(
-                of: company.mainDomain, for: .inInbox(messageID: company.messageID, asksAgainUpTo: .distantPast),
+                of: company.mainDomain, for: .inInbox(messageID: company.messageID, asksAgainUpTo: .distantPast), at: date,
                 generation: generation) { return false }
             guard let time = try store.claimInboxLookup(
                 company.mainDomain, forInboxMessage: company.messageID, forLogos: logoRecords != nil, at: date)
@@ -293,10 +295,10 @@ public final class DomainIcons {
     }
 
     /// Off the main thread, though what calls it is on it.
-    nonisolated private func claimLargerIcon(of mainDomain: String, for cause: Cause) async throws -> Bool {
+    nonisolated private func claimLargerIcon(of mainDomain: String, for cause: Cause, at date: Date) async throws -> Bool {
         switch cause {
-        case .opened(let domain): try store.claimLargerIcon(of: mainDomain, forMailFrom: domain)
-        case .inInbox(let messageID, _): try store.claimLargerIcon(of: mainDomain, forInboxMessage: messageID)
+        case .opened(let domain): try store.claimLargerIcon(of: mainDomain, forMailFrom: domain, at: date)
+        case .inInbox(let messageID, _): try store.claimLargerIcon(of: mainDomain, forInboxMessage: messageID, at: date)
         }
     }
 
@@ -390,7 +392,7 @@ public final class DomainIcons {
             case .none, .noRecord, .unknown: break
             }
             guard cache.generation == generation, !Task.isCancelled else { return false }
-            _ = try await lookForLargerIcon(of: mainDomain, for: .opened(domain), generation: generation)
+            _ = try await lookForLargerIcon(of: mainDomain, for: .opened(domain), at: date, generation: generation)
             // A main domain with no icon at the paths, kept from before. Its page is asked for also where a walk has settled
             // the sender's domain, which many had before the app read pages.
             var page = try await homePage(
@@ -496,10 +498,13 @@ public final class DomainIcons {
         let reply = try await once(mainDomain, in: \.pageRequests) { [self] in
             guard let claim = try claimHomePage(of: mainDomain, for: cause, at: claimedAt)
             else { return .refused(.pathsUnanswered) }
+            let start = await absences
+            var mayBeLarger = false
             return try await answer(of: mainDomain, to: claim, claimedAt: claimedAt, generation: generation) {
-                let start = await absences
                 do {
-                    return try await iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered, for: cause)
+                    let icon = try await iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered, for: cause)
+                    if let icon { mayBeLarger = await isWorthAskingAgain(for: icon, since: start) }
+                    return icon?.data
                 } catch let error as DomainIconFetcher.NoAnswer where error == .namedIconFailed {
                     try Task.checkCancellation()
                     guard await !mayHaveBeenSuspended(since: start) else { throw error }
@@ -509,7 +514,8 @@ public final class DomainIcons {
                     return nil
                 }
             } record: {
-                try store.recordHomePageAnswer($0, mainDomain: mainDomain, claimedAt: claimedAt, noneFrom: $1)
+                try store.recordHomePageAnswer(
+                    $0, mainDomain: mainDomain, claimedAt: claimedAt, noneFrom: $1, mayBeLarger: mayBeLarger)
             }
         }
         return switch reply {
@@ -521,41 +527,54 @@ public final class DomainIcons {
 
     nonisolated private func iconNamedByHomePage(
         of mainDomain: String, hasAnswered: Bool, for cause: Cause
-    ) async throws -> Data? {
+    ) async throws -> DomainIconFetcher.NamedIcon? {
         try await fetcher.iconNamedByHomePage(of: mainDomain, hasAnswered: hasAnswered) {
             try checkMayGoOn(mainDomain, for: cause)
         }
     }
 
-    /// Asks the home page of `mainDomain` again, if its icon came from there before the app asked for a larger size, is smaller
-    /// than an avatar needs, and hasn't been looked for since (decision 0179). Only a larger one takes its place, and tells the
-    /// avatars on screen. Whatever else comes of it, the icon stays and no answer is noted. Returns whether the store allowed
-    /// it. A lookup that ends as the app loses its connection or is left, or as the mail that led to it is archived, can be made
-    /// again, twice at most.
-    private func lookForLargerIcon(of mainDomain: String, for cause: Cause, generation: Int) async throws -> Bool {
+    /// Whether `icon`, from a request made when `absences` was `start`, is smaller than an avatar needs only because the larger
+    /// size got no answer. A "no" counts as none too if the app may have been suspended meanwhile.
+    private func isWorthAskingAgain(for icon: DomainIconFetcher.NamedIcon, since start: Int) -> Bool {
+        guard let size = DomainIconImage.size(of: icon.data), max(size.width, size.height) < DomainIconImage.keptSide
+        else { return false }
+        return switch icon.largerSize {
+        case .settled: false
+        case .refused: mayHaveBeenSuspended(since: start)
+        case .unanswered: true
+        }
+    }
+
+    /// Asks the home page of `mainDomain` again, if the store says that its icon may come larger (decision 0179) and it is
+    /// smaller than an avatar needs. Only a larger one takes its place, and tells the avatars on screen. Whatever else comes of
+    /// it, the icon stays and no answer is noted. Returns whether the store allowed it. The site's answer ends it. If it got
+    /// none, or the app may have been suspended, it can be made again on another day, as long as the store has tries left.
+    private func lookForLargerIcon(
+        of mainDomain: String, for cause: Cause, at date: Date, generation: Int
+    ) async throws -> Bool {
         guard largerIconLookups.insert(mainDomain).inserted else { return false }
         defer { largerIconLookups.remove(mainDomain) }
-        guard try await claimLargerIcon(of: mainDomain, for: cause) else { return false }
+        guard try await claimLargerIcon(of: mainDomain, for: cause, at: date) else { return false }
         let start = absences, file = Self.fileURL(mainDomain)
         if let kept = await cache.knownDimensions(for: [file], generation: generation)[file],
            max(kept.width, kept.height) < DomainIconImage.keptSide {
             do {
                 let icon = try await iconNamedByHomePage(of: mainDomain, hasAnswered: false, for: cause)
-                if let icon, let size = DomainIconImage.size(of: icon), size.width * size.height > kept.width * kept.height {
-                    try await cache.store(icon, mimeType: "image/png", at: file, generation: generation)
+                if let icon, let size = DomainIconImage.size(of: icon.data),
+                   size.width * size.height > kept.width * kept.height {
+                    try await cache.store(icon.data, mimeType: "image/png", at: file, generation: generation)
                     guard cache.generation == generation, !Task.isCancelled else { throw CancellationError() }
                     replacements += 1
+                    reads[file] = nil
                     inMemory.removeObject(forKey: Self.iconKey(mainDomain))
                     version += 1
                 }
-            } catch DomainIconFetcher.NoAnswer.offline {
-                return true
-            } catch is CancellationError {
-                return true
+                let isOwed = icon.map { isWorthAskingAgain(for: $0, since: start) } ?? mayHaveBeenSuspended(since: start)
+                if isOwed { return true }
             } catch {
                 try Task.checkCancellation()
                 log(error)
-                guard !mayHaveBeenSuspended(since: start) else { return true }
+                return true
             }
         }
         try await endLargerIconLookup(of: mainDomain)
@@ -771,13 +790,24 @@ public final class DomainIcons {
         }
     }
 
+    /// Reads and decodes `file` once for all that ask for it meanwhile: the rows of one company appear together.
     private func picture(in file: URL, generation: Int) async -> CGImage? {
-        guard let file = await cache.image(at: file, generation: generation) else { return nil }
-        return await Self.decode(file.data)
+        // One begun before a sign-out isn't for a row that asks after it, nor the other way round.
+        guard cache.generation == generation else { return nil }
+        if let read = reads[file], read.generation == generation { return await read.picture.value }
+        let read = Task { [cache] () -> CGImage? in
+            guard let picture = await cache.image(at: file, generation: generation) else { return nil }
+            return await Self.decode(picture.data)
+        }
+        reads[file] = (generation, read)
+        let image = await read.value
+        // It may be a later one by now, after a sign-out or a new icon.
+        if reads[file]?.picture == read { reads[file] = nil }
+        return image
     }
 
     /// Off the main thread, and whole, so that drawing it decodes nothing. A tile fills the picture (decision 0179): decided
-    /// here, once for each read of a file, so also for the files kept from before.
+    /// here, as a file is read, so also for the files kept from before.
     nonisolated private static func decode(_ data: Data) async -> CGImage? {
         CGImageSourceCreateWithData(data as CFData, nil).flatMap {
             CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)

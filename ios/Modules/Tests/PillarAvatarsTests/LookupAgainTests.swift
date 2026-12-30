@@ -795,7 +795,7 @@ struct LookupAgainTests {
         #expect(await side(fixture) == 120, "It isn't kept")
     }
 
-    /// Whatever else comes of the lookup, the icon stays and it was the only one.
+    /// Whatever else comes of the lookup, the icon stays. An answer ends it. With none, it is made on three days at most.
     @Test(arguments: ["as large", "smaller", "wide", "none", "the icon fails", "the page fails", "no page", "the host is gone"])
     func aSmallIconStaysUnlessALargerOneComes(outcome: String) async throws {
         let fixture = try await fixtureWithIconFromAPage(side: 64)
@@ -818,7 +818,9 @@ struct LookupAgainTests {
             }
         }
         try await fixture.sync(days: 60, openingEvery: 7)
-        #expect(fixture.asked == asked)
+        let isAnswered = !["the icon fails", "the page fails", "the host is gone"].contains(outcome)
+        #expect(fixture.asked == (isAnswered ? asked : asked + asked + asked))
+        #expect(fixture.days(Self.page) == (isAnswered ? [0] : [0, 1, 2]))
         #expect(await side(fixture) == 64)
         #expect(try fixture.kept == kept)
     }
@@ -834,6 +836,64 @@ struct LookupAgainTests {
         fixture.fail([Self.large], .notConnectedToInternet)
         try await fixture.sync(days: 10)
         #expect(fixture.asked == [Self.page, Self.large, Self.page, Self.large, Self.page, Self.large])
+        #expect(fixture.days(Self.large) == [2, 3, 4])
+        #expect(await side(fixture) == 32)
+    }
+
+    /// The larger icon gets no answer, or the app is left while it is asked for, and the small one comes. That shows, and the
+    /// larger one is asked for once more, on another day, whether the small one was kept before or came just now.
+    @Test(arguments: ["timed out", "503", "left", "left, then a no"], [true, false])
+    func aSmallIconThatCameForWantOfAnAnswerIsLookedForAgain(why: String, isFirst: Bool) async throws {
+        let fixture = isFirst ? try Fixture() : try await fixtureWithIconFromAPage(side: 32)
+        defer { fixture.remove() }
+        fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
+        fixture.answer(Self.small) { .image(TestIcon.png(32, 32)) }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        fixture.answer(Self.large) {
+            for await _ in gate { break }
+            if why == "503" { return Reply(status: 503) }
+            if why == "left, then a no" { return .missing }
+            throw URLError(why == "left" ? .networkConnectionLost : .timedOut)
+        }
+        fixture.icons.inboxChanged()
+        try await wait("the larger icon's request") { fixture.asked.last == Self.large }
+        if why.hasPrefix("left") {
+            fixture.icons.isActive = false
+            fixture.passInUse(.seconds(6))
+        }
+        release.finish()
+        try await fixture.end()
+        #expect(fixture.asked.suffix(3) == [Self.page, Self.large, Self.small])
+        #expect(await side(fixture) == 32)
+
+        fixture.icons.isActive = true
+        fixture.forget()
+        fixture.answer(Self.large) { .image(TestIcon.png(180, 180)) }
+        fixture.pass(days: 0.9)
+        try await fixture.sync()
+        #expect(fixture.asked.isEmpty, "Asked twice in a day")
+        fixture.pass(days: 0.1)
+        try await fixture.sync()
+        #expect(fixture.asked == [Self.page, Self.large])
+        #expect(await side(fixture) == 120)
+        fixture.forget()
+        try await fixture.sync(days: 60, openingEvery: 7)
+        #expect(fixture.asked.isEmpty)
+    }
+
+    /// A site's "no" to the larger size settles it. With no answer to it ever, there are three lookups, the one that kept the
+    /// small icon included.
+    @Test(arguments: [true, false], [true, false])
+    func aLargerIconIsAskedForOnThreeDaysAtMost(isRefused: Bool, isFirst: Bool) async throws {
+        let fixture = isFirst ? try Fixture() : try await fixtureWithIconFromAPage(side: 32)
+        defer { fixture.remove() }
+        fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
+        fixture.answer(Self.small) { .image(TestIcon.png(32, 32)) }
+        if !isRefused { fixture.fail([Self.large]) }
+        try await fixture.sync(days: 60, openingEvery: 7)
+        for asked in [Self.page, Self.large, Self.small] {
+            #expect(fixture.days(asked) == (isRefused ? [0] : [0, 1, 2]), "\(asked)")
+        }
         #expect(await side(fixture) == 32)
     }
 
@@ -860,6 +920,7 @@ struct LookupAgainTests {
         try await fixture.end()
         #expect(fixture.asked == [Self.page])
 
+        fixture.pass(days: 1)
         if why == "archived" { try fixture.add("news.shop.example") } else { fixture.icons.isActive = true }
         fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
         fixture.answer(Self.large) { .image(TestIcon.png(180, 180)) }

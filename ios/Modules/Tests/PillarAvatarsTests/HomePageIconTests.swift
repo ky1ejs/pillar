@@ -16,7 +16,9 @@ struct HomePageFetchTests {
     }
 
     /// The icon of `shop.example`, whose page answers `reply`, and its other addresses an icon.
-    private func fetch(_ sites: RecordingSites) async throws -> Data? {
+    private func fetch(_ sites: RecordingSites) async throws -> Data? { try await fetchNamed(sites)?.data }
+
+    private func fetchNamed(_ sites: RecordingSites) async throws -> DomainIconFetcher.NamedIcon? {
         try await DomainIconFetcher(transport: sites, trackers: TrackerHosts(["click.shop.example"]))
             .iconNamedByHomePage(of: "shop.example", hasAnswered: true)
     }
@@ -350,7 +352,9 @@ struct HomePageFetchTests {
     @Test(arguments: [(32, 32), (48, 48), (180, 120), (270, 120)])
     func aPictureAtTheLargerAddressIsTheOnlyOneAskedFor(side: Int, kept: Int) async throws {
         let sites = RecordingSites { $0.absoluteString == Self.page ? .page(Self.link(Self.small)) : .image(TestIcon.png(side, side)) }
-        #expect(TestIcon.size(try await fetch(sites)) == "\(kept)x\(kept)")
+        let icon = try await fetchNamed(sites)
+        #expect(TestIcon.size(icon?.data) == "\(kept)x\(kept)")
+        #expect(icon?.largerSize == .settled)
         #expect(sites.urls == [Self.page, Self.large])
         #expect(sites.requests[1].allHTTPHeaderFields == [
             "User-Agent": "Mozilla/5.0", "Accept": "image/*", "Accept-Encoding": "identity",
@@ -358,7 +362,7 @@ struct HomePageFetchTests {
     }
 
     /// Whatever keeps the larger address from giving a picture, the page's own is asked next. Its answer alone says whether the
-    /// icon can be had.
+    /// icon can be had. The icon says whether the site has no larger one or gave no answer.
     @Test(arguments: ["404", "403", "500", "text", "too small", "timed out", "elsewhere"], [true, false])
     func thePagesOwnAddressIsAskedIfTheLargerGivesNoPicture(larger: String, hasIcon: Bool) async throws {
         let sites = RecordingSites { url in
@@ -375,7 +379,9 @@ struct HomePageFetchTests {
                 }
             }
         }
-        #expect(TestIcon.size(try await fetch(sites)) == (hasIcon ? "32x32" : nil))
+        let icon = try await fetchNamed(sites)
+        #expect(TestIcon.size(icon?.data) == (hasIcon ? "32x32" : nil))
+        #expect(icon.map { $0.largerSize == (["500", "timed out"].contains(larger) ? .unanswered : .refused) } ?? !hasIcon)
         #expect(sites.urls == [Self.page, Self.large, Self.small])
     }
 

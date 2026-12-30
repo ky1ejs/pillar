@@ -526,11 +526,14 @@ enum Schema {
         migrator.registerMigration(logosReadAgain, migrate: askAgainForLogos)
 
         migrator.registerMigration(largerIcons) { db in
-            // How many lookups may still look for a larger icon than the one kept (decision 0179). Only the icons that home
-            // pages gave before this get any: their addresses could set a size too small for the avatar. The first lookup that
-            // isn't cut short sets this to 0. Whether the icon is small is in its file, which this can't read.
+            // How many lookups may still look for a larger icon than the one kept (decision 0179), and when the last one was, in
+            // milliseconds since 1970. The icons that home pages gave before this get three: their addresses could set a size
+            // too small for the avatar. So does a small one that comes later, that lookup included, if the larger size got no
+            // answer. The first lookup that gets one sets this to 0. Whether an icon is small is in its file, which this can't
+            // read.
             try db.alter(table: Table.homePage) { t in
                 t.add(column: "largerIconTries", .integer).notNull().defaults(to: 0)
+                t.add(column: "largerIconAskedAt", .integer)
             }
             try db.execute(sql: """
                 UPDATE homePage SET largerIconTries = 3

@@ -125,17 +125,34 @@ public struct DomainIconFetcher: Sendable {
 
     private static func url(_ path: String, at host: String) -> URL? { URL(string: "https://\(host)\(path)") }
 
+    /// An icon that a home page names.
+    struct NamedIcon {
+        /// What came of the larger size asked for before this icon.
+        enum LargerSize {
+            /// It is this icon, or the page's address sets no small size.
+            case settled
+            /// The site has none.
+            case refused
+            /// The network or the site failed, so there may be one.
+            case unanswered
+        }
+
+        /// As `DomainIconImage` keeps it.
+        let data: Data
+        let largerSize: LargerSize
+    }
+
     /// The most icons named by one page that are asked for.
     private static let namedIconLimit = 2
 
-    /// The icon that the home page of `mainDomain` names, as `icon(for:)` gives one and throwing as it does. The page is
+    /// The icon that the home page of `mainDomain` names, or nil, throwing as `icon(for:)` does. The page is
     /// untrusted: `HomePageReader` reads its start, and an icon is asked for only at the company's own hosts. The one with
     /// the most pixels an avatar can use comes first, and one that fails doesn't keep the next from being tried. One whose
     /// address sets a small size is asked for at a larger one first (decision 0179).
     /// `hasAnswered` says that the site has just answered, so exists.
     func iconNamedByHomePage(
         of mainDomain: String, hasAnswered: Bool, beforeRequest: () throws -> Void = {}
-    ) async throws -> Data? {
+    ) async throws -> NamedIcon? {
         guard mayAsk(mainDomain), let trackers, suffixes()?.mainDomain(of: mainDomain) == mainDomain,
               let home = Self.url("/", at: mainDomain) else { return nil }
         let page = try await answer(
@@ -154,7 +171,7 @@ public struct DomainIconFetcher: Sendable {
                   !known.contains(url), !named.contains(url) else { continue }
             named.append(url)
         }
-        var hasFailed = false, asked = Set(known)
+        var hasFailed = false, asked = Set(known), largerSize = NamedIcon.LargerSize.settled
         for url in named {
             for address in [Self.atLargerSize(url), url].compactMap(\.self) where asked.insert(address).inserted {
                 do {
@@ -162,9 +179,11 @@ public struct DomainIconFetcher: Sendable {
                                                  answered: [mainDomain, Self.host(page.url)], isNamedBySite: true,
                                                  trackers: trackers, beforeRequest: beforeRequest),
                        let icon = await DomainIconImage.decoded(from: body) {
-                        return icon
+                        return NamedIcon(data: icon, largerSize: largerSize)
                     }
+                    if address != url, largerSize == .settled { largerSize = .refused }
                 } catch NoAnswer.failed {
+                    if address != url { largerSize = .unanswered }
                     // The site never gave the larger address out, so only its own says whether the icon can be had. If both
                     // are the same, the page named it.
                     if named.contains(address) { hasFailed = true }

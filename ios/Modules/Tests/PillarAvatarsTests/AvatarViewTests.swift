@@ -95,7 +95,7 @@ struct AvatarViewTests {
             #expect(try await fetcher.icon(for: host) == nil, "\(host)")
         }
         let named = try await fetcher.iconNamedByHomePage(of: "quillfeather.example", hasAnswered: true)
-        #expect(TestIcon.size(named) == "120x120")
+        #expect(TestIcon.size(named?.data) == "120x120")
         let jpeg = try #require(FakeDomainIcons.files["images.quillfeather.example"])
         #expect(jpeg.starts(with: [0xFF, 0xD8, 0xFF]))
 

@@ -130,7 +130,7 @@ struct DomainIconTransportTests {
         func fetch() async throws -> Data? {
             switch type {
             case "image/png": try await fetcher.icon(for: "example.com")
-            case "text/html": try await fetcher.iconNamedByHomePage(of: "example.com", hasAnswered: true)
+            case "text/html": try await fetcher.iconNamedByHomePage(of: "example.com", hasAnswered: true)?.data
             default: try await fetcher.logo(at: #require(URL(string: "https://files.example.com/logo.svg")))
             }
         }

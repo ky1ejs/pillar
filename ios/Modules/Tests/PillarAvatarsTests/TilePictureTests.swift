@@ -52,10 +52,6 @@ struct TilePictureTests {
             tile(in: $0)
             fill($0, teal, box(111, 14, 7, 7))
         },
-        "with a mark that touches it": picture {
-            tile(in: $0)
-            fill($0, black, box(105, 20, 9, 9))
-        },
         "on white": picture {
             fill($0, white, box(0, 0, 120, 120))
             tile(in: $0)
@@ -68,12 +64,96 @@ struct TilePictureTests {
             $0.clear(box(50, 30, 12, 50))
         },
         "a dark letter": picture { tile(in: $0, letter: black) },
+        "a disc": picture {
+            tile(in: $0, letter: teal)
+            $0.setFillColor(white)
+            $0.fillEllipse(in: box(35, 35, 50, 50))
+        },
         "small": picture(32, 32) { tile(in: $0, side: 32, inset: 3.5, radius: 3) },
         "large": picture(900, 900) { tile(in: $0, side: 900, inset: 90, radius: 70) },
         "a pixel wider than high": picture(120, 119) { tile(in: $0, side: 119) },
     ]
 
+    /// A teal shape through `points`.
+    private nonisolated static func shape(in context: CGContext, _ points: [(Double, Double)]) {
+        context.setFillColor(teal)
+        context.addLines(between: points.map { CGPoint(x: $0.0, y: $0.1) })
+        context.fillPath()
+    }
+
+    /// A page with a folded corner.
+    private nonisolated static let page = [(12.0, 12.0), (108, 12), (108, 84), (84, 108), (12, 108)]
+    private nonisolated static let pale = CGColor(srgbRed: 0.5, green: 0.7, blue: 0.7, alpha: 1)
+
     private nonisolated static let others: [String: Data] = [
+        "a page with a folded corner": picture { shape(in: $0, page) },
+        "a page with a folded corner and lines on it": picture {
+            shape(in: $0, page)
+            fill($0, white, box(30, 40, 60, 6), box(30, 55, 40, 6), box(30, 40, 6, 20))
+        },
+        "a page with a pale fold": picture {
+            tile(in: $0, inset: 12, radius: 0)
+            $0.clear(box(84, 84, 24, 24))
+            fill($0, pale, box(84, 84, 12, 12))
+        },
+        "a notch at one corner": picture {
+            tile(in: $0, inset: 12, radius: 0)
+            $0.clear(box(83, 83, 25, 25))
+        },
+        "one round corner": picture {
+            tile(in: $0, inset: 12, radius: 24)
+            fill($0, teal, box(12, 12, 48, 96), box(12, 12, 96, 48))
+        },
+        "corners cut inwards": picture {
+            tile(in: $0, inset: 12, radius: 0)
+            $0.setFillColor(white)
+            for (x, y) in [(2.0, 2.0), (2, 98), (98, 2), (98, 98)] { $0.fillEllipse(in: box(x, y, 20, 20)) }
+        },
+        "a plain tile": picture { fill($0, teal, box(12, 12, 96, 96)) },
+        "a plain square with a name under it": picture {
+            fill($0, teal, box(25, 40, 70, 70))
+            for x in stride(from: 30.0, to: 90, by: 8) { fill($0, black, box(x, 18, 4, 7)) }
+        },
+        "a tile with a name under it": picture {
+            tile(in: $0, inset: 25)
+            for x in stride(from: 30.0, to: 90, by: 8) { fill($0, black, box(x, 8, 4, 7)) }
+        },
+        "a letter close to its tile's colour": picture {
+            tile(in: $0, letter: CGColor(srgbRed: 0.07, green: 0.47, blue: 0.47, alpha: 1))
+        },
+        "a mark that touches the tile": picture {
+            tile(in: $0)
+            fill($0, black, box(105, 20, 9, 9))
+        },
+        "a paler border": picture {
+            fill($0, pale, box(10, 10, 100, 100))
+            tile(in: $0, inset: 12, radius: 0)
+        },
+        "a darker border around grey": picture {
+            fill($0, black, box(10, 10, 100, 100))
+            fill($0, CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1), box(12, 12, 96, 96))
+            fill($0, white, box(40, 36, 12, 48), box(40, 36, 36, 12))
+        },
+        "a gradient": picture {
+            for row in 0..<96 {
+                let level = 0.3 + Double(row) / 96 * 0.12
+                fill($0, CGColor(srgbRed: 0, green: level, blue: level, alpha: 1), box(12, 12 + Double(row), 96, 1))
+            }
+            fill($0, white, box(40, 36, 12, 48), box(40, 36, 36, 12))
+        },
+        "a thick frame": picture {
+            fill($0, teal, box(10, 10, 100, 100))
+            fill($0, white, box(32, 32, 56, 56))
+        },
+        "a thick frame around a letter": picture {
+            fill($0, teal, box(10, 10, 100, 100))
+            fill($0, white, box(30, 30, 60, 60))
+            fill($0, teal, box(45, 40, 10, 40), box(45, 40, 30, 10))
+        },
+        "a heavy letter with two holes": picture {
+            fill($0, teal, box(10, 10, 100, 100))
+            fill($0, white, box(40, 28, 40, 22), box(40, 70, 40, 22))
+        },
         "fills its square": picture {
             fill($0, teal, box(0, 0, 120, 120))
             fill($0, white, box(40, 30, 12, 50))
@@ -201,6 +281,18 @@ struct TilePictureTests {
         }
     }
 
+    /// Something that hardly differs from the tile's colour, beside a letter that does, is still there on the filled one.
+    @Test func whatIsFaintOnATileStays() throws {
+        let faint = Color(.sRGB, red: 0, green: 0.45, blue: 0.45)
+        let picture = try #require(TestImage.read(Self.picture {
+            Self.tile(in: $0)
+            Self.fill($0, CGColor(srgbRed: 0, green: 0.45, blue: 0.45, alpha: 1), Self.box(84, 40, 10, 40))
+        }))
+        let filled = TilePicture.filled(picture)
+        try #require(filled !== picture)
+        #expect(try Pixels(filled, scale: 1).count(faint) == Pixels(picture, scale: 1).count(faint))
+    }
+
     // MARK: In the circle
 
     /// Icons as an earlier version kept them, for `shop.example`, read by the app's own code with no site to ask.
@@ -273,6 +365,24 @@ struct TilePictureTests {
         // A few pixels of the circle's smoothed edge change from one drawing to the next, in light mode alone too.
         let differences = zip(counts[0], counts[1]).map { abs($0 - $1) }
         #expect(differences.allSatisfy { $0 <= 40 }, "Dark mode draws them differently: \(counts)")
+    }
+
+    /// The rows of one company appear together, before any has its picture, from several of its domains. One read, one image.
+    @MainActor
+    @Test(arguments: [true, false])
+    func rowsThatAppearTogetherShareTheWork(isLogo: Bool) async throws {
+        let kept = try await Kept(try #require(Self.tiles["square"]), isLogo: isLogo)
+        defer { kept.remove() }
+        let rows = (0..<12).map { row in
+            let domain = ["shop.example", "news.shop.example", "mail.shop.example"][row % 3]
+            return Task { isLogo ? await kept.icons.logo(for: domain) : await kept.icons.icon(for: domain) }
+        }
+        var images: [CGImage?] = []
+        for row in rows { images.append(await row.value) }
+        let first = try #require(images[0])
+        #expect(images.allSatisfy { $0 === first }, "Rows have copies of their own")
+        #expect(await kept.icons.cache.fileReads.all == 1)
+        #expect(TilePicture.runsOnMain.withLock { $0 } == 0)
     }
 
     /// One look for each file, off the main thread, however many senders and rows show it: they all get the same image.
