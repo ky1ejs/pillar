@@ -1,4 +1,4 @@
-# 0181. The script-side paths by which a hung UI run ended cancelled are closed; what remains accepted
+# 0182. The script-side paths by which a hung UI run ended cancelled are closed; what remains accepted
 
 - **Date:** 2026-12-30
 - **Source:** PILLAR-394, from the reviews of #276 (6548594240 and 6550604334) and the loop's sweep of `scripts/test-ios`. It adds to the list of paths decision 0172 leaves accepted ("What stays accepted"); 0172 itself is not edited. It changes no workflow.
