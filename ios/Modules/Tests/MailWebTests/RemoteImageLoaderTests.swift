@@ -1,3 +1,14 @@
+import Foundation
+import PillarSync
+import Testing
+import WebKit
+@testable import MailWeb
+
+/// What answers a page's `pillar-image:` requests, asked as WebKit asks it but with no page and no window: the bytes go to
+/// a `WKURLSchemeTask` of the test's own.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct RemoteImageLoaderTests {
     /// FR-25: the scheme task receives bytes before EOF, and only a complete response reaches disk.
     @Test(arguments: [200, 206, 204, 226])
     func remoteImageChunksReachTheSchemeBeforeCaching(status: Int) async throws {
@@ -77,6 +88,7 @@
         #expect(starts == [running, next])
         slots.leave(next)
     }
+}
 
 /// Leaves the body open until the test supplies more bytes or ends it.
 private struct ControlledImageBody: RemoteImageTransport {
@@ -102,4 +114,15 @@ private final class RecordingImageSchemeTask: NSObject, WKURLSchemeTask {
     func didReceive(_ data: Data) { self.data.append(data) }
     func didFinish() { finished = true }
     func didFailWithError(_ error: any Error) { self.error = error }
+}
+
+/// Whether `condition` holds within 30 seconds, checked every hundredth of a second (decision 0176).
+@MainActor
+private func eventually(_ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
 }

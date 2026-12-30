@@ -1,5 +1,6 @@
 import Foundation
 import MailFeature
+import MailWeb
 import Network
 import PillarStore
 import PillarSync
@@ -1548,7 +1549,7 @@ extension MailWebPageTests {
         defer { host.close() }
         let page = MailWebPage(open: { _ in })
         host.show(page.webView)
-        #expect(MailHTML.linkColor == "#7d5f22")
+        #expect(MailHTML.document("").contains("a:link){color:#7d5f22}"))
         try await page.load(OddMail.plainNotification)
         let plain = try await Self.layout(of: page.webView)
         #expect(plain.link == "rgb(125, 95, 34)")

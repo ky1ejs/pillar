@@ -1,5 +1,8 @@
+import Foundation
+import WebKit
+
 /// What a navigation in a mail's web view does.
-enum MailNavigation: Equatable {
+public enum MailNavigation: Equatable, Sendable {
     /// The mail's own document, as the web view first loads it.
     case load
     /// A tapped web link: it opens in the system browser, never in the mail.
@@ -8,7 +11,7 @@ enum MailNavigation: Equatable {
     case ignore
 
     /// The rule: only the first load of the mail's own document goes ahead in the web view.
-    static func decide(_ url: URL?, type: WKNavigationType, isMainFrame: Bool) -> MailNavigation {
+    public static func decide(_ url: URL?, type: WKNavigationType, isMainFrame: Bool) -> MailNavigation {
         guard let url else { return .ignore }
         let scheme = url.scheme?.lowercased()
         if type == .linkActivated {

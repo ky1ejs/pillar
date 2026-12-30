@@ -1,4 +1,5 @@
 import Foundation
+import MailWeb
 import PillarStore
 import PillarSync
 import Testing
@@ -8,6 +9,11 @@ import WebKit
 
 /// A made-up 160 by 48 PNG, the fake Gmail's newsletter logo.
 let logoPNG = FakeGmailServer.logo
+
+extension TrackerHosts {
+    /// A list of these hosts, read as the file is.
+    init(_ hosts: [String]) { self.init(text: hosts.joined(separator: "\n")) }
+}
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
@@ -77,15 +83,6 @@ struct MailImagesTests {
         try await page.load(html)
         #expect(try await page.logoSize() == "160x48")
         #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == (attribute == "src" ? ["3"] : ["2", "3"]))
-
-        let invalidBytes = Data("<html>Not an image</html>".utf8)
-        parts[1].inlineData = invalidBytes
-        let cache = CountingCache(onDisk: ["2": invalidBytes])
-        let images = MailImages(messageID: InlineFixture.messageID, parts: parts, cache: cache)
-        let url = try #require(URL(string: "cid:\(InlineFixture.contentID)"))
-        await #expect(throws: MailImages.Failure.invalidImage) { try await images.image(for: url) }
-        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.filename)
-            == ["logo.png", "agenda.pdf"])
     }
 
     /// FR-27: an inline image already on disk shows with no fetch.

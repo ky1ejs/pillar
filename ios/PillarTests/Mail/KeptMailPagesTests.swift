@@ -1,4 +1,5 @@
 import MailFeature
+import MailWeb
 import PillarStore
 import PillarSync
 import SwiftUI

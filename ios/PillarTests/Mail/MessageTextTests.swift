@@ -1,8 +1,9 @@
 import Foundation
+import MailWeb
 import PillarSync
 import Testing
-@testable import Pillar
 
+/// On the iPhone and not in the module's tests: the Mac's detector gives a bare `www.` address https, the iPhone's http.
 struct MessageTextTests {
     /// PILLAR-252: web addresses in plain text are links, and nothing else is: the app opens no other link from a mail.
     @Test func webAddressesInPlainTextAreLinks() {

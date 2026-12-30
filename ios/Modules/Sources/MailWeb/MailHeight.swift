@@ -1,10 +1,12 @@
+import Foundation
+
 /// How tall a mail's web view is, and when to measure it again.
 ///
 /// The height is the bottom of the mail's own content, measured by the app's script at the end of the body, not the
 /// scroll view's content size. WebKit's content is never shorter than the view, so following the content size feeds
 /// the view's height back into itself: a `100vh` element, or a `height="100%"` table in a mail with no doctype, grows
 /// the view without end, and a taller view never shrinks when it gets wider.
-enum MailHeight {
+public enum MailHeight {
     /// The tallest a mail's view gets, so a mail that still depends on the view's height can't grow without end.
     static let maximum: CGFloat = 40_000
 
@@ -14,7 +16,7 @@ enum MailHeight {
     /// last child's, which the two share when nothing comes between them (a body keeps WebKit's 8-pixel margin,
     /// decision 0068). It keeps nothing, and reaches the DOM through the prototypes, so a mail's `id` or `name` can't
     /// stand in for anything it uses. Content JavaScript being off doesn't stop it.
-    static let script = """
+    public static let script = """
         (() => {
           const body = Reflect.get(Document.prototype, 'body', document);
           if (!body) { return 0; }
@@ -64,20 +66,20 @@ enum MailHeight {
 
     /// The name of the message the app's own script posts once the mail's markup is parsed, before its images have
     /// loaded, so the mail's text is measured and shown while an inline image is still being fetched.
-    static let parsedMessage = "pillarParsed"
+    public static let parsedMessage = "pillarParsed"
 
     /// That script, run at the end of the document in the app's own world, which the mail can't reach.
-    static let parsedScript = "window.webkit.messageHandlers.\(parsedMessage).postMessage(0)"
+    public static let parsedScript = "window.webkit.messageHandlers.\(parsedMessage).postMessage(0)"
 
     /// The view's height for a measured content height: whole points, at least 1, at most `maximum`.
-    static func height(measured: Double) -> CGFloat {
+    public static func height(measured: Double) -> CGFloat {
         guard measured.isFinite else { return 1 }
         return min(max(CGFloat(measured.rounded(.up)), 1), maximum)
     }
 
     /// Whether a change in the page's content calls for measuring again: only once the view's width differs from
     /// the width of the last measurement. A change at the same width is what setting the height itself causes.
-    static func measuresAgain(measuredAt width: CGFloat?, width now: CGFloat) -> Bool {
+    public static func measuresAgain(measuredAt width: CGFloat?, width now: CGFloat) -> Bool {
         guard let width else { return false }
         return abs(width - now) >= 0.5
     }
