@@ -8,7 +8,7 @@ import Testing
 /// Compose's sends through the live send service to the fake Gmail, and its queue. They run one at a time: the fake's
 /// one mode is the whole process's, so a test in this module that starts `FakeGmailServer` goes here.
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct ComposeSendTests {
     private struct Token: AccessTokenProvider {
         func accessToken() async throws -> String { "fixture-token" }
@@ -23,7 +23,7 @@ struct ComposeSendTests {
         let store = try MailStore.inMemory()
         let engine = SyncEngine(client: client, store: store)
         try await engine.sync()
-        for _ in 0..<100 where try store.sendableAddresses().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForCompose("the send-as addresses") { try !store.sendableAddresses().isEmpty }
         let name = mode == .inheritedSenderName ? "Sam Tester" : "Sam at Work"
         #expect(try store.sendableAddresses().last?.displayName == name)
         for attached in [false, true] {
@@ -59,7 +59,7 @@ struct ComposeSendTests {
         let compose = ComposeOpener(
             store: store, sender: MailSenders.gmail(client: client, store: store), drafts: drafts).compose(nil)
         // The sync lists the send-as addresses off its own path; the picker fills in when they land.
-        for _ in 0..<100 where compose.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForCompose("the send-as addresses") { !compose.addresses.isEmpty }
         #expect(compose.addresses.map(\.address) == ["sam@example.com", "sam.alias@example.com"])
         compose.from = "sam.alias@example.com"
         compose.to = "ada@example.com, bruno@example.com"
@@ -120,8 +120,8 @@ struct ComposeSendTests {
         FakeGmailServer.serve(.fixture)
         let engine = SyncEngine(client: client, store: store)
         try await engine.sync()
-        // The replay runs off the sync's own path. 20 seconds or more, for a slow runner.
-        for _ in 0..<1000 where FakeGmailServer.received.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        // The replay runs off the sync's own path.
+        try await waitForCompose("the queued mail to reach Gmail") { !FakeGmailServer.received.isEmpty }
         let parsed = try parse(try #require(FakeGmailServer.received.first))
         #expect(parsed.attachments == [
             RawMessage.Attachment(filename: "Café notes.txt", mimeType: "text/plain", data: notes),

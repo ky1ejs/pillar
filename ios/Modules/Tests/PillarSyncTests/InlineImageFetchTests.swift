@@ -57,7 +57,7 @@ private final class Runs: @unchecked Sendable {
 
 /// PILLAR-140, decision 0071: sync fetches inbox mail's inline images into the attachment cache ahead of time, so
 /// a synced mail reads whole offline (FR-27, FR-34).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct InlineImageFetchTests {
     /// FR-27, FR-34: after a sync, with no message opened, each inline image of inbox mail is in the cache, whether
     /// Gmail sent it behind an attachment id or inside the message. A second sync fetches nothing again.

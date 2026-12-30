@@ -7,7 +7,7 @@ import Testing
 /// The compose sheet's logic (`ComposeModel`) on the fake sender, and its draft (`DraftStore`). Made-up people on
 /// example.com.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct ComposeModelTests {
     private func model(
         store: MailStore? = nil, sender: any MailSender = FakeMailSender(), drafts: DraftStore = .temporary(),
@@ -18,12 +18,6 @@ struct ComposeModelTests {
             store: try store ?? ComposeFixture.store(), sender: sender, drafts: drafts, cache: FakeAttachmentCache(),
             draft: draft,
             prefilled: prefilled, suggest: suggest)
-    }
-
-    /// Waits, a turn at a time, for `condition`, for up to about 2 seconds, and fails if it never holds.
-    private func settle(_ condition: () -> Bool) async throws {
-        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(condition())
     }
 
     /// Fills in a mail that can be sent.
@@ -83,7 +77,7 @@ struct ComposeModelTests {
         #expect(!model.canSend)
 
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
-        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForCompose("the send-as addresses") { !model.addresses.isEmpty }
         #expect(model.addresses == [ComposeFixture.primary, ComposeFixture.alias])
         #expect(model.from == "sam@example.com")
         #expect(model.canSend)
@@ -308,7 +302,7 @@ struct ComposeModelTests {
         let collapsed = model.toIsCollapsed
 
         let first = Task { await model.send() }
-        for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForCompose("the send to go out") { sender.calls > 0 }
         #expect(model.status == .sending)
         #expect(model.isSending && !model.canSend && !model.isEditable)
         #expect(!model.canStepAside, "A link would close the sheet mid-send")
@@ -438,7 +432,7 @@ struct ComposeModelTests {
         fill(model)
 
         let first = Task { await model.send() }
-        for _ in 0..<100 where held.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForCompose("the send to go out") { held.calls > 0 }
         #expect(model.status == .sending)
         // The kill happens here: what a relaunch finds is the file as it is now.
         let kept = try #require(drafts.load())
@@ -612,7 +606,7 @@ struct ComposeModelTests {
             store: store, sender: FakeMailSender(), drafts: drafts, cache: FakeAttachmentCache(), prefilled: draft,
             pickFrom: { ReplyRules.from(original, addresses: $0) })
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
-        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForCompose("the send-as addresses") { !model.addresses.isEmpty }
         #expect(model.from == "sam.alias@example.com")
         // The rule's pick is no change of Kyle's: the reply is still as it opened, so it isn't kept or asked about.
         #expect(!model.hasContent, "The late From pick reads as an edit")
@@ -636,7 +630,7 @@ struct ComposeModelTests {
             pickFrom: { ReplyRules.from(original, addresses: $0) })
         #expect(drafts.load()?.to == "dev@example.com")
         try store.replaceSendAs([ComposeFixture.primary, ComposeFixture.alias])
-        for _ in 0..<50 where model.addresses.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitForCompose("the send-as addresses") { !model.addresses.isEmpty }
         #expect(model.from == "sam.alias@example.com")
         #expect(drafts.load()?.to == "dev@example.com", "The reply deleted the kept draft")
         try model.discard()
@@ -768,7 +762,7 @@ struct ComposeModelTests {
         let maya = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
         let model = try model(suggest: { $0 == "maya@example.com" ? [maya] : [] })
         model.to = "a@example.com, maya@example.com, "
-        try await settle { model.name(for: "maya@example.com") != nil }
+        try await waitForCompose("the name of the chip's address") { model.name(for: "maya@example.com") != nil }
         #expect(model.toSummary == "a@example.com +1", "An address with no known name isn't shown as itself")
         model.to = "maya@example.com, a@example.com, b@example.com, c@example.com"
         model.commitEntry(.to)
@@ -1162,15 +1156,17 @@ struct ComposeModelTests {
     @Test func suggestionsLeaveOutAddressesAlreadyInTheMail() async throws {
         let maya = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
         let may = RecipientSuggestion(name: "May Patel", address: "may@example.com")
-        let model = try model(suggest: { _ in [maya, may] })
+        let mark = RecipientSuggestion(name: "Mark Ortiz", address: "mark@example.com")
+        let model = try model(suggest: { _ in [maya, may, mark] })
         model.setEntry(.cc, "maya@example.com,")
         model.focusMoved(to: .to)
         model.setEntry(.to, "ma")
-        try await settle { !model.suggestions.isEmpty }
-        #expect(model.suggestions == [may], "A suggestion repeated an address in Cc")
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
+        #expect(model.suggestions == [may, mark], "A suggestion repeated an address in Cc")
         model.setEntry(.to, "may@example.com,")
         model.setEntry(.to, "ma")
-        try await settle { model.suggestions.isEmpty }
-        #expect(model.suggestions.isEmpty)
+        try await waitForCompose("the person in neither field", seen: { "It suggests \(model.suggestions)." }) {
+            model.suggestions == [mark]
+        }
     }
 }

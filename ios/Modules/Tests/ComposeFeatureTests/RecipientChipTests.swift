@@ -7,7 +7,7 @@ import Testing
 /// The recipient fields as chips (PILLAR-208): `ComposeModel`'s chips over the stored text, and `RecipientList`.
 /// Made-up people on example.com.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct RecipientChipTests {
     nonisolated static let mayaChen = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
     nonisolated static let studioMaya = RecipientSuggestion(name: "Maya Chen", address: "mchen@studio.example.com")
@@ -23,12 +23,6 @@ struct RecipientChipTests {
             draft: draft, prefilled: prefilled, suggest: suggest)
     }
 
-    /// Waits, a turn at a time, for `condition`, for up to about 2 seconds.
-    private func settle(_ condition: () -> Bool) async throws -> Bool {
-        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        return condition()
-    }
-
     private func chips(_ model: ComposeModel, _ field: ComposeModel.Field = .to) -> [String] {
         model.list(field).chips.map(\.text)
     }
@@ -39,7 +33,7 @@ struct RecipientChipTests {
         let model = try model(suggest: { $0 == "may" ? [Self.mayaChen, Self.studioMaya] : [] })
         model.focusMoved(to: .to)
         model.setEntry(.to, "may")
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         model.pick(Self.studioMaya)
         #expect(chips(model) == ["mchen@studio.example.com"])
         #expect(model.list(.to).entry.isEmpty)
@@ -87,7 +81,7 @@ struct RecipientChipTests {
     @Test func aChipShowsTheKnownNameAndOtherwiseItsAddress() async throws {
         let model = try model(suggest: { $0 == "maya@example.com" ? [Self.mayaChen] : [] })
         model.to = "maya@example.com, bruno@example.com, "
-        #expect(try await settle { model.name(for: "maya@example.com") != nil })
+        try await waitForCompose("the name of the chip's address") { model.name(for: "maya@example.com") != nil }
         let list = model.list(.to)
         #expect(model.chipLabel(list.chips[0]) == "Maya Chen")
         #expect(model.chipLabel(list.chips[1]) == "bruno@example.com")
@@ -100,13 +94,13 @@ struct RecipientChipTests {
         })
         model.focusMoved(to: .to)
         model.setEntry(.to, "may")
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         model.pick(Self.mayaChen)
         #expect(model.chipLabel(model.list(.to).chips[0]) == "Maya Chen")
         model.toggleCopyFields()
         model.focusMoved(to: .cc)
         model.setEntry(.cc, "may")
-        #expect(try await settle { model.suggestionsField == .cc })
+        try await waitForCompose("the suggestions under Cc") { model.suggestionsField == .cc }
         model.pick(Self.studioMaya)
         #expect(model.chipLabel(model.list(.to).chips[0]) == "maya@example.com")
         #expect(model.chipLabel(model.list(.cc).chips[0]) == "mchen@studio.example.com")

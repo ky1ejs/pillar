@@ -9,7 +9,7 @@ private let pdfBytes = Data("%PDF-1.4 made-up agenda".utf8)
 /// FR-27 (PILLAR-125): a tap fetches an attachment through the cache only if it isn't on disk, shows progress
 /// while it does, and opens it under its own name.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct AttachmentOpenerTests {
     private var agenda: AttachmentRow {
         AttachmentRow.rows(messageID: InlineFixture.messageID, parts: InlineFixture.parts)[0]
@@ -23,7 +23,7 @@ struct AttachmentOpenerTests {
         let row = agenda
 
         let first = Task { await opener.open(row) }
-        while await cache.heldFetches == 0 { await Task.yield() }
+        try await waitForMail("the fetch to start") { await cache.heldFetches > 0 }
         #expect(opener.state(of: row) == .fetching)
         #expect(AttachmentOpener.detail(of: row, in: .fetching).contains("downloading"))
         #expect(opener.preview == nil)

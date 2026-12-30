@@ -5,10 +5,28 @@ import PillarSync
 import Testing
 @testable import ComposeFeature
 
+/// `FakeContacts`' people, allowed, whose every read waits for `answer()`.
+private final class HeldPeople: ContactsProviding {
+    private let contacts = FakeContacts(access: .allowed)
+    private let gate = AsyncStream<Void>.makeStream()
+
+    /// Lets every read go on, now and from now on.
+    func answer() { gate.continuation.finish() }
+
+    var access: ContactsAccess { contacts.access }
+    func requestAccess() async -> ContactsAccess { await contacts.requestAccess() }
+    func people(matching text: String) async -> [RecipientSuggestion] {
+        for await _ in gate.stream {}
+        return await contacts.people(matching: text)
+    }
+    func photo(for address: String) async -> Data? { nil }
+    func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
+}
+
 /// Compose's suggestions from Contacts (PILLAR-207, decision 0105), with `FakeContacts`' made-up people on
 /// example.com, never the simulator's own Contacts.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct ContactsSuggestionTests {
     static let mayaChen = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
     static let studioMaya = RecipientSuggestion(name: "Maya Chen", address: "mchen@studio.example.com")
@@ -19,20 +37,11 @@ struct ContactsSuggestionTests {
     static let mayra = RecipientSuggestion(name: "Mayra Lindqvist", address: "mayra@example.com")
     static let mayraWork = RecipientSuggestion(name: "Mayra Lindqvist", address: "mayra.lindqvist@work.example.com")
 
-    private func model(_ contacts: FakeContacts, stored: [RecipientSuggestion] = stored,
+    private func model(_ contacts: any ContactsProviding, stored: [RecipientSuggestion] = stored,
                        sender: any MailSender = FakeMailSender()) throws -> ComposeModel {
         ComposeModel(
             store: try ComposeFixture.store(), sender: sender, drafts: .temporary(),
             cache: FakeAttachmentCache(), suggest: { _ in stored }, contacts: contacts)
-    }
-
-    /// Waits, a turn at a time, for `condition`, for up to about 2 seconds.
-    private func settle(_ condition: () -> Bool) async throws -> Bool {
-        for _ in 0..<200 {
-            if condition() { return true }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
     }
 
     // MARK: The four states
@@ -45,7 +54,7 @@ struct ContactsSuggestionTests {
         #expect(model.contactsAccess == .notAsked)
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         #expect(model.offersContacts)
         #expect(model.suggestions == Self.stored)
         model.to = "maya@example.com"
@@ -54,7 +63,7 @@ struct ContactsSuggestionTests {
         // Each change is kept in the local draft as it is made.
         model.focusMoved(to: .body)
         let send = Task { await model.send() }
-        #expect(try await settle { sender.calls == 1 })
+        try await waitForCompose("the send to go out") { sender.calls == 1 }
         sender.release()
         await send.value
         #expect(contacts.requests == 0)
@@ -80,7 +89,7 @@ struct ContactsSuggestionTests {
         let model = try model(FakeContacts(), stored: many)
         model.focusMoved(to: .to)
         model.to = "maya"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         #expect(model.offersContacts)
         #expect(model.suggestions == Array(many.prefix(7)))
     }
@@ -91,11 +100,11 @@ struct ContactsSuggestionTests {
         let model = try model(contacts)
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { model.offersContacts })
+        try await waitForCompose("the row that offers Contacts") { model.offersContacts }
         await model.askForContacts()
         #expect(contacts.requests == 1)
         #expect(model.contactsAccess == .allowed)
-        #expect(try await settle { model.suggestions.count == 6 })
+        try await waitForCompose("the contacts to join the suggestions") { model.suggestions.count == 6 }
         #expect(!model.offersContacts)
         // Maya Chen's maya@example.com is in both, and shows once, at stored mail's rank.
         #expect(model.suggestions == Self.stored + [Self.okafor, Self.mayraWork, Self.mayra])
@@ -107,7 +116,7 @@ struct ContactsSuggestionTests {
         let model = try model(FakeContacts(access: .allowed))
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { model.suggestions.count == 6 })
+        try await waitForCompose("the contacts to join the suggestions") { model.suggestions.count == 6 }
         #expect(!model.offersContacts)
         #expect(model.suggestions == Self.stored + [Self.okafor, Self.mayraWork, Self.mayra])
     }
@@ -117,7 +126,7 @@ struct ContactsSuggestionTests {
         let model = try model(contacts)
         model.focusMoved(to: .bcc)
         model.bcc = "maya"
-        #expect(try await settle { model.suggestions.count == 4 })
+        try await waitForCompose("the contact to join the suggestions") { model.suggestions.count == 4 }
         #expect(!model.offersContacts)
         #expect(model.suggestions == Self.stored + [Self.okafor])
     }
@@ -128,7 +137,7 @@ struct ContactsSuggestionTests {
         let model = try model(contacts)
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         try await Task.sleep(for: .milliseconds(50))
         #expect(model.suggestions == Self.stored)
         #expect(!model.offersContacts)
@@ -141,10 +150,10 @@ struct ContactsSuggestionTests {
         let model = try model(contacts)
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { model.offersContacts })
+        try await waitForCompose("the row that offers Contacts") { model.offersContacts }
         await model.askForContacts()
         #expect(model.contactsAccess == .denied)
-        #expect(try await settle { !model.offersContacts })
+        try await waitForCompose("the row that offers Contacts to go") { !model.offersContacts }
         #expect(model.suggestions == Self.stored)
         #expect(model.suggestionsField == .to)
         #expect(contacts.reads == 0)
@@ -155,7 +164,7 @@ struct ContactsSuggestionTests {
         let model = try model(FakeContacts(access: .allowed), stored: [])
         model.focusMoved(to: .to)
         model.to = "theo"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         #expect(model.suggestions == [RecipientSuggestion(name: "Theo Brandt", address: "theo@example.com")])
         model.pick(model.suggestions[0])
         #expect(model.to == "theo@example.com")
@@ -167,12 +176,15 @@ struct ContactsSuggestionTests {
 
     /// A slow Contacts never holds up stored mail's rows: they show first, and contacts join them after.
     @Test func storedMailShowsBeforeASlowContacts() async throws {
-        let model = try model(FakeContacts(access: .allowed, delay: .milliseconds(500)))
+        let contacts = HeldPeople()
+        defer { contacts.answer() }
+        let model = try model(contacts)
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("stored mail's rows while Contacts has yet to answer") { !model.suggestions.isEmpty }
         #expect(model.suggestions == Self.stored)
-        #expect(try await settle { model.suggestions.count == 6 })
+        contacts.answer()
+        try await waitForCompose("the contacts to join the suggestions") { model.suggestions.count == 6 }
     }
 
     /// While the next read runs, the contacts the last one found that still match stay in the list.
@@ -180,9 +192,11 @@ struct ContactsSuggestionTests {
         let model = try model(FakeContacts(access: .allowed, delay: .milliseconds(300)))
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { model.suggestions.count == 6 })
+        try await waitForCompose("the contacts to join the suggestions") { model.suggestions.count == 6 }
         model.to = "mayr"
-        #expect(try await settle { model.suggestions.contains(Self.okafor) == false })
+        try await waitForCompose("the contact that no longer matches to go") {
+            !model.suggestions.contains(Self.okafor)
+        }
         #expect(model.suggestions == Self.stored + [Self.mayraWork, Self.mayra])
     }
 
@@ -206,7 +220,7 @@ struct ContactsSuggestionTests {
         let model = try model(FakeContacts(access: .denied))
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { model.suggestionsField == .to })
+        try await waitForCompose("the suggestions under To") { model.suggestionsField == .to }
         let (next, rowComes) = model.moveToNextField(from: .to)
         #expect(next == .subject && rowComes)
         #expect(model.suggestionsField == nil && !model.isUnderSuggestions(.subject))

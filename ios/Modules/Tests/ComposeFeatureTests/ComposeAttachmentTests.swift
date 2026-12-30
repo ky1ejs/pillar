@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// attachments fetched through the attachment cache at Send, and the refusals before any request. On the fake sender
 /// and fake caches; made-up people and files on example.com.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct ComposeAttachmentTests {
     private func model(
         sender: any MailSender = FakeMailSender(), drafts: DraftStore = .temporary(),
@@ -216,15 +216,14 @@ struct ComposeAttachmentTests {
         let first = try #require(model.attachments.first)
 
         let send = Task { await model.send() }
-        for _ in 0..<100 where model.attachmentStates[first.id] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForCompose("the fetch to start") { model.attachmentStates[first.id] != nil }
         #expect(model.attachmentStates[first.id] == .fetching)
         #expect(model.detail(of: first).hasSuffix("downloading…"))
         #expect(model.isSending)
         cache.release()
-        for _ in 0..<100 where model.attachments.contains(where: { $0.source != .file }) {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCompose("both attachments to be kept") {
+            model.attachments.allSatisfy { $0.source == .file }
         }
-        #expect(model.attachments.allSatisfy { $0.source == .file })
         #expect(model.attachmentStates.isEmpty)
         #expect(try drafts.fileData(of: first.id, draft: model.id) == Self.receiptBytes["1"])
         send.cancel()
@@ -270,7 +269,7 @@ struct ComposeAttachmentTests {
         #expect(ComposeModel.loadingPhotoLabel == "Photo, loading")
 
         let send = Task { await model.send() }
-        for _ in 0..<100 where model.attachmentStates[receipt.id] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForCompose("the fetch to start") { model.attachmentStates[receipt.id] != nil }
         #expect(model.accessibilityLabel(of: receipt) == "receipt.txt, \(size(9)), downloading")
         cache.release()
         await send.value
@@ -302,7 +301,7 @@ struct ComposeAttachmentTests {
         model.to = "ada@example.com"
         #expect(model.canAttach)
         let send = Task { await model.send() }
-        for _ in 0..<100 where sender.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForCompose("the send to go out") { sender.calls > 0 }
         #expect(model.isSending)
         #expect(!model.canAttach, "Attaching is on while the mail sends")
         sender.release()

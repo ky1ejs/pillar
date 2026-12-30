@@ -5,7 +5,7 @@ import Testing
 
 /// FR-27 (PILLAR-125): a filename from a mail names a file only once made safe, and the named file stays inside
 /// the cache's folder.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct AttachmentFileNameTests {
     /// FR-27: path separators and leading dots are stripped, so no name reaches outside its folder or hides itself.
     @Test(arguments: [

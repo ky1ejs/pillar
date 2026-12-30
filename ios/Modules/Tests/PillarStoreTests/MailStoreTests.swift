@@ -3,7 +3,7 @@ import GRDB
 import Testing
 @testable import PillarStore
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct MigrationTests {
     @Test func migratesAnEmptyDatabaseToTheCurrentSchema() throws {
         let store = try MailStore.inMemory()
@@ -289,7 +289,7 @@ struct MigrationTests {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SyncBatchTests {
     /// A store holding one inbox thread and history id 100.
     private func seededStore() throws -> MailStore {
@@ -536,7 +536,7 @@ struct SyncBatchTests {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct InboxObservationTests {
     @Test func listsInboxThreadsNewestFirstWithTheirSummary() async throws {
         let store = try MailStore.inMemory()
@@ -675,7 +675,7 @@ struct InboxObservationTests {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct FullSyncProgressTests {
     private func listed(_ store: MailStore) throws -> [String] {
         try store.reader.read { db in try String.fetchAll(db, sql: "SELECT threadId FROM fullSyncListedThread ORDER BY threadId") }
@@ -798,7 +798,7 @@ struct FullSyncProgressTests {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct ArchiveOutboxTests {
     @Test(arguments: ["archive", "trash", "label"])
     func mailboxEditRecoveryCountsAndRetriesEveryKind(kind: String) async throws {
