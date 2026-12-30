@@ -71,6 +71,18 @@ actor TestMailService: MailServiceClient {
     func authStatus() async throws(MailServiceError) -> ServiceAuthStatus { throw .unreachable }
 }
 
+extension AuthModel {
+    /// Sign-in on the fakes, with a kept session that `start()` restores.
+    static func withKeptSession(onSignOut: @escaping SignOutHook) -> AuthModel {
+        let google = FakeGoogleSignInClient()
+        google.restoreResult = .success(true)
+        let secrets = InMemorySecretStore()
+        secrets.keepSession()
+        return AuthModel(
+            setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: onSignOut)
+    }
+}
+
 /// The fake Google client with a kept session, whose restore waits until `release()`.
 @MainActor
 final class HeldRestoreGoogle: GoogleSignInClient {

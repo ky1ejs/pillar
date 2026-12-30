@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import MailFeature
 import PillarContacts
+import PillarRoot
 import SwiftUI
 import Synchronization
 import Testing
@@ -46,13 +47,12 @@ extension MailModelTests {
     /// The app as a launch on `folder` makes it, in use.
     private func launch(in folder: URL, _ companies: WatchedCompanies) throws -> MailModel {
         let mail = AppEnvironment.mail(
-            storeURL: folder.appending(path: "Mail.sqlite"),
+            in: folder,
             client: GmailClient(
                 tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.companies)),
             accountID: { "sam" },
-            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
             contacts: FakeContacts(access: .allowed),
-            iconFetcher: DomainIconFetcher(transport: companies), logoRecords: companies.records, isOnline: { true })
+            iconFetcher: DomainIconFetcher(transport: companies), logoRecords: companies.records)
         try #require(mail.domainIcons).isActive = true
         return mail
     }

@@ -5,7 +5,7 @@
 # ci-complete's list in ci.yml names every other job, decision 0172),
 # .github/scripts/label-pr, scripts/dead-code,
 # the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
-# ios/fastlane, the Git LFS check and the README screenshots check. It also checks the order of two fixes in scripts/test-ios. Four parts run only where a tool is installed:
+# ios/fastlane, the Git LFS check and the README screenshots check. It also checks what each of the apps' modules depends on, and the order of two fixes in scripts/test-ios. Five parts run only where a tool is installed:
 # - scripts/test-dead-code needs Go, and prints "skipped" where Go is not on PATH. CI's dead-code-service job also
 #   runs it, with Go set up, whenever a change touches it.
 # - Nine checks need jq: scripts/test-test-ios, scripts/test-test-mac, scripts/test-check-ios-warnings,
@@ -15,6 +15,8 @@
 #   naming all nine and still exits 0. With CI set (GitHub Actions sets CI=true), a missing jq fails the run at the
 #   start instead, since no other CI job runs these nine.
 #   scripts/test-testflight's checks of the Mac app need jq too, and print a "skipped:" line of their own.
+# - The check of the modules' dependencies needs swift and jq, and prints "skipped" without either. With CI set, a missing
+#   swift fails the run, since no other CI job runs it yet.
 # The LFS check also runs as its own git-lfs job (decision 0037). It still runs here too, until the main ruleset
 # requires git-lfs or ci-complete, which waits for it (decision 0172), so an LFS failure keeps blocking merges meanwhile. CI's test-scripts job runs this script; run it
 # locally the same way.
@@ -61,6 +63,16 @@ scripts/engineering/check-lfs.sh
 # in a job of its own, because agents don't edit workflows.
 scripts/test-check-readme-screenshots
 scripts/check-readme-screenshots
+# Only PillarRoot depends on a feature module, and only tests on a Testing module (decision 0126). Here until
+# ci.yml, which has the repo checks since decision 0172, runs it (decision 0128, PILLAR-285).
+if command -v swift >/dev/null && command -v jq >/dev/null; then
+  bash scripts/engineering/check-swift-modules.sh
+elif [ -n "${CI:-}" ]; then
+  echo "test-scripts: swift is not on PATH, and CI is set, so the check of the modules can't be skipped. Install swift on the runner." >&2
+  exit 1
+else
+  echo "skipped: scripts/engineering/check-swift-modules.sh (no swift or no jq on PATH)"
+fi
 
 # The modules' package names an exact version of each package it uses, as ios/project.yml does.
 if grep -F '.package(' ios/Modules/Package.swift | grep -vE '\.package\(url: "[^"]+", exact: "[^"]+"\)' >&2; then
