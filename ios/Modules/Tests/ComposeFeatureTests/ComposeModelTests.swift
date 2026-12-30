@@ -266,6 +266,79 @@ struct ComposeModelTests {
         #expect(try self.model(draft: stale).list(.to).chips.map(\.text) == ["ada@example.com", "Bob", "<nope>"])
     }
 
+    /// PILLAR-350: an address typed as Cc's entry and never committed reopens from the kept draft as Cc's entry, not
+    /// a chip, so the send's duplicate check drops it: the mail goes to maya@example.com once.
+    @Test func aKeptUncommittedEntryReopensAsTheEntryAndSendChecksIt() async throws {
+        let drafts = DraftStore.temporary()
+        let first = try model(drafts: drafts)
+        first.subject = "Hi"
+        first.setEntry(.to, "maya@example.com,")
+        first.setEntry(.cc, "MAYA@example.com")
+        let kept = try #require(drafts.load())
+        #expect(kept.ccChips == ["MAYA@example.com"] && kept.ccEntryAt == 0)
+        #expect(kept.toEntryAt == nil && kept.bccEntryAt == nil)
+
+        let sender = FakeMailSender()
+        let reopened = try model(sender: sender, drafts: drafts, draft: kept)
+        #expect(reopened.list(.to).chips.map(\.text) == ["maya@example.com"])
+        #expect(reopened.list(.cc).entry == "MAYA@example.com")
+        #expect(reopened.list(.cc).chips.isEmpty)
+        #expect(reopened.cc == kept.cc)
+        #expect(reopened.canSend)
+
+        await reopened.send()
+
+        let sent = try #require(sender.sent.first)
+        #expect(sent.mail.to.map(\.address) == ["maya@example.com"])
+        #expect(sent.mail.cc.isEmpty)
+        #expect(reopened.notice == .init(field: .cc, text: "MAYA@example.com is already in To"))
+    }
+
+    /// PILLAR-350: an entry being typed at a chip's place, as when the chip is edited, reopens at that place.
+    @Test func aKeptEntryAmongChipsReopensAtItsPlace() throws {
+        let draft = Draft(
+            id: UUID(), to: "ada@example.com, bru, cleo@example.com", subject: "Hi",
+            toChips: ["ada@example.com", "bru", "cleo@example.com"], toEntryAt: 1)
+        let list = try model(draft: draft).list(.to)
+        #expect(list.chips.map(\.text) == ["ada@example.com", "cleo@example.com"])
+        #expect(list.entry == "bru" && list.entryIndex == 1)
+    }
+
+    /// PILLAR-350: a draft with chips kept but no entry's place, as one written before then, opens as main did:
+    /// every entry a chip, duplicates and all (decision 0123).
+    @Test func aDraftWithoutAnEntryPlaceOpensEveryEntryAsAChip() throws {
+        let json = #"""
+            {"id": "6F1C2A4E-2B7A-4E39-9F2B-2D4C3E5A6B7C", "to": "maya@example.com", "cc": "MAYA@example.com",
+             "bcc": "", "toChips": ["maya@example.com"], "ccChips": ["MAYA@example.com"], "bccChips": [],
+             "subject": "Hi", "body": "", "unconfirmed": false}
+            """#
+        let old = try JSONDecoder().decode(Draft.self, from: Data(json.utf8))
+        #expect(old.toEntryAt == nil && old.ccEntryAt == nil && old.bccEntryAt == nil)
+        let model = try model(draft: old)
+        #expect(model.list(.to).chips.map(\.text) == ["maya@example.com"])
+        #expect(model.list(.cc).chips.map(\.text) == ["MAYA@example.com"])
+        #expect(model.list(.cc).entry.isEmpty)
+        #expect(model.notice == nil)
+    }
+
+    /// PILLAR-350: an entry that isn't an address, kept uncommitted, reopens as that entry, and Send stays off.
+    @Test func aKeptInvalidEntryReopensAsTheEntryWithSendOff() throws {
+        let drafts = DraftStore.temporary()
+        let first = try model(drafts: drafts)
+        first.subject = "Hi"
+        first.setEntry(.to, "ada@example.com,")
+        first.setEntry(.to, "bob@")
+        #expect(!first.canSend)
+        let kept = try #require(drafts.load())
+        #expect(kept.toEntryAt == 1)
+
+        let reopened = try model(draft: kept)
+        #expect(reopened.list(.to).chips.map(\.text) == ["ada@example.com"])
+        #expect(reopened.list(.to).entry == "bob@")
+        #expect(reopened.invalidRecipients(.to) == ["bob@"])
+        #expect(!reopened.canSend)
+    }
+
     /// An address typed as Cc's entry and never committed is checked for duplicates when Send is tapped: the mail
     /// goes without it, and the message says where it is. The kept draft is not covered here.
     @Test func sendCommitsAnUncommittedEntryBeforeTheDuplicateCheck() async throws {
@@ -479,7 +552,7 @@ struct ComposeModelTests {
         model.body = "Hello"
         #expect(drafts.load() == Draft(
             id: model.id, from: "sam.alias@example.com", to: "ada@example.com", body: "Hello",
-            toChips: ["ada@example.com"], ccChips: [], bccChips: []))
+            toChips: ["ada@example.com"], ccChips: [], bccChips: [], toEntryAt: 0))
         model.to = ""
         model.body = " \n"
         #expect(drafts.load() == nil, "A mail emptied again is still kept")

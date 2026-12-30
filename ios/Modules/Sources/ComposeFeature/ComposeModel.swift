@@ -166,11 +166,12 @@ public final class ComposeModel: Identifiable {
         isKeptDraft = kept != nil
         threading = draft.threading
         from = draft.from
-        // Every entry a draft holds is a chip, the invalid ones too: as kept one by one (PILLAR-297), or else read
-        // from the text, as a draft written before then, a reply and a `mailto:` link's mail are.
-        toList = RecipientList(kept: draft.toChips, text: draft.to)
-        ccList = RecipientList(kept: draft.ccChips, text: draft.cc)
-        bccList = RecipientList(kept: draft.bccChips, text: draft.bcc)
+        // Every entry a draft holds is a chip, the invalid ones too, but the one still being typed when it was kept
+        // (PILLAR-350): as kept one by one (PILLAR-297), or else read from the text, as a draft written before then,
+        // a reply and a `mailto:` link's mail are.
+        toList = RecipientList(kept: draft.toChips, entryAt: draft.toEntryAt, text: draft.to)
+        ccList = RecipientList(kept: draft.ccChips, entryAt: draft.ccEntryAt, text: draft.cc)
+        bccList = RecipientList(kept: draft.bccChips, entryAt: draft.bccEntryAt, text: draft.bcc)
         subject = draft.subject
         body = draft.body
         attachments = draft.attachments
@@ -1224,7 +1225,8 @@ public final class ComposeModel: Identifiable {
     private var currentDraft: Draft {
         Draft(id: id, from: from, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
               unconfirmed: status == .sending || status == .unconfirmed, kind: kind, threading: threading,
-              attachments: attachments, toChips: toList.entries, ccChips: ccList.entries, bccChips: bccList.entries)
+              attachments: attachments, toChips: toList.entries, ccChips: ccList.entries, bccChips: bccList.entries,
+              toEntryAt: toList.keptEntryAt, ccEntryAt: ccList.keptEntryAt, bccEntryAt: bccList.keptEntryAt)
     }
 
     /// The bytes of every attachment, in order, for the send. A forward's original attachment is fetched through
@@ -1324,9 +1326,19 @@ public struct RecipientList: Equatable, Sendable {
 
     /// A draft's field, every entry a chip, the invalid ones too, with no duplicate check: `kept`, the chips as the
     /// draft kept them one by one, when they are `text` split, and otherwise `text` read as the field would show it.
-    init(kept: [String]?, text: String) {
+    /// With `kept`, the one at `entryAt` is the entry again, at its place, so committing it runs the duplicate check.
+    init(kept: [String]?, entryAt: Int? = nil, text: String) {
         if let kept, kept.joined(separator: ", ") == text {
-            for chip in kept where !chip.isEmpty { insertChip(chip) }
+            var place: Int?
+            for (index, chip) in kept.enumerated() where !chip.isEmpty {
+                if index == entryAt {
+                    entry = chip
+                    place = chips.count
+                } else {
+                    insertChip(chip)
+                }
+            }
+            entryIndex = place ?? chips.count
         } else {
             type(text)
             commit()
@@ -1342,6 +1354,9 @@ public struct RecipientList: Equatable, Sendable {
 
     /// The field as the draft keeps it: its entries with a comma and a space between.
     var text: String { entries.joined(separator: ", ") }
+
+    /// Where the entry is in `entries`, as the draft keeps it, or nil when it has no text.
+    var keptEntryAt: Int? { entry.isEmpty ? nil : entryIndex }
 
     /// Where the mail's addresses are, for a change that must not add one twice: the field this list is, and the
     /// fields' other chips by address, lowercased.

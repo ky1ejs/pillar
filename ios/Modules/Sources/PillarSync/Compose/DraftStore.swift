@@ -43,6 +43,12 @@ public struct Draft: Codable, Equatable, Sendable {
     public var toChips: [String]?
     public var ccChips: [String]?
     public var bccChips: [String]?
+    /// Where in `toChips`, `ccChips` and `bccChips` the entry still being typed is, nil when there is none (PILLAR-350):
+    /// it reopens as the field's entry, not a chip, so committing it runs the duplicate check. A reader that doesn't
+    /// know these keys reads every entry as a chip.
+    public var toEntryAt: Int?
+    public var ccEntryAt: Int?
+    public var bccEntryAt: Int?
     public var subject = ""
     public var body = ""
     /// A send of this draft may have reached Gmail: one is out, or was when the app was killed, or it ended with its
@@ -62,7 +68,7 @@ public struct Draft: Codable, Equatable, Sendable {
         id: UUID, from: String? = nil, to: String = "", cc: String = "", bcc: String = "", subject: String = "",
         body: String = "", unconfirmed: Bool = false, kind: Kind? = nil, threading: Threading? = nil,
         attachments: [DraftAttachment] = [], toChips: [String]? = nil, ccChips: [String]? = nil,
-        bccChips: [String]? = nil
+        bccChips: [String]? = nil, toEntryAt: Int? = nil, ccEntryAt: Int? = nil, bccEntryAt: Int? = nil
     ) {
         self.id = id
         self.from = from
@@ -78,6 +84,9 @@ public struct Draft: Codable, Equatable, Sendable {
         self.toChips = toChips
         self.ccChips = ccChips
         self.bccChips = bccChips
+        self.toEntryAt = toEntryAt
+        self.ccEntryAt = ccEntryAt
+        self.bccEntryAt = bccEntryAt
     }
 
     /// Whether nothing has been written or attached in it. A From picked alone isn't worth keeping.
@@ -88,8 +97,8 @@ public struct Draft: Codable, Equatable, Sendable {
 }
 
 extension Draft {
-    /// Reads a draft file, one written before a field existed included: `kind`, `threading`, `attachments` and the
-    /// chips may be missing.
+    /// Reads a draft file, one written before a field existed included: `kind`, `threading`, `attachments`, the
+    /// chips and the entries' places may be missing.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -100,6 +109,9 @@ extension Draft {
         toChips = try container.decodeIfPresent([String].self, forKey: .toChips)
         ccChips = try container.decodeIfPresent([String].self, forKey: .ccChips)
         bccChips = try container.decodeIfPresent([String].self, forKey: .bccChips)
+        toEntryAt = try container.decodeIfPresent(Int.self, forKey: .toEntryAt)
+        ccEntryAt = try container.decodeIfPresent(Int.self, forKey: .ccEntryAt)
+        bccEntryAt = try container.decodeIfPresent(Int.self, forKey: .bccEntryAt)
         subject = try container.decode(String.self, forKey: .subject)
         body = try container.decode(String.self, forKey: .body)
         unconfirmed = try container.decode(Bool.self, forKey: .unconfirmed)
