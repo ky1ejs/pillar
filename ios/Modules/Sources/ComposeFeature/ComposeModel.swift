@@ -404,8 +404,8 @@ public final class ComposeModel: Identifiable {
     /// Whether the Cc and Bcc rows are open, from the Cc/Bcc control. Not kept in the draft: a draft, reply or forward
     /// always opens with them closed, and the control says what they hold (`copyIndicator`).
     public private(set) var showsCopyFields = false
-    /// Whether the Cc/Bcc control's last tap closed the rows. Then they stay closed, a notice in them too: only rows
-    /// the cursor leaves stay up for their notice (`staysWithoutCursor(_:)`).
+    /// Whether the Cc/Bcc control's last tap closed the rows, with nothing typed in Cc or Bcc since. Then they stay
+    /// closed, a notice in them too: only rows the cursor leaves stay up for their notice (`staysWithoutCursor(_:)`).
     private var closedByControl = false
 
     /// The field with the cursor, as the sheet last reported it to `focusMoved(to:)`.
@@ -684,6 +684,8 @@ public final class ComposeModel: Identifiable {
         // The field's text binding reports one insert of several entries twice: the text view still holds the whole
         // insert after the first report made chips of it. Read again, it refused its own chips as repeats (PILLAR-297).
         if !pasted, let last = lastTyped, last.field == field, last.text == text, last.left == list(field) { return }
+        // Typing in Cc or Bcc after the control closed them is a new edit: its notice holds the row as usual.
+        if field == .cc || field == .bcc { closedByControl = false }
         selectedChip = nil
         guard pasted else {
             updateList(field) { list, placement in list.type(text, placement: placement) }

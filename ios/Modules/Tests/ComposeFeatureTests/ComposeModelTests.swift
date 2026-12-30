@@ -163,6 +163,24 @@ struct ComposeModelTests {
         }
     }
 
+    /// PILLAR-297: a close leaves the cursor in a Cc or Bcc whose entry isn't an address. Corrected there to an address
+    /// the mail already has and committed by moving to the subject, the duplicate's notice holds the row as usual.
+    @Test(arguments: [ComposeModel.Field.cc, .bcc])
+    func anEntryCorrectedAfterTheControlClosesKeepsItsRowForTheNotice(_ field: ComposeModel.Field) throws {
+        let model = try model()
+        model.setEntry(.to, "maya@example.com,")
+        model.toggleCopyFields()
+        model.focusMoved(to: field)
+        model.setEntry(field, "bob")
+        model.toggleCopyFields()
+        #expect(model.staysWithoutCursor(field), "The control took the cursor out of an entry that isn't an address")
+        model.setEntry(field, "")
+        for character in "maya@example.com" { model.setEntry(field, model.list(field).entry + String(character)) }
+        model.focusMoved(to: .subject)
+        #expect(model.notice == .init(field: field, text: "maya@example.com is already in To"))
+        #expect(model.isShown(field), "The notice's row closed under it")
+    }
+
     /// PILLAR-297: the same text reported twice, with nothing changed between, as the field's binding reports one insert
     /// of several addresses, is read once: no address is refused as a repeat of itself. Typed again after a change, it
     /// is read again.
