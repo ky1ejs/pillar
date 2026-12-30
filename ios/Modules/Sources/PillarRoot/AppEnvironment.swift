@@ -37,13 +37,14 @@ public enum AppEnvironment {
     /// every simulator (PILLAR-211).
     public static let darkAppearanceArgument = "--pillar-dark-appearance"
 
-    /// Set by XCTest in the process that hosts unit tests.
-    static let testHostVariable = "XCTestConfigurationFilePath"
+    /// Either is set in the process that hosts unit tests: the first by Xcode's own runs, the second by those and by
+    /// `scripts/test-mac`, which launches the Mac app with its tests itself.
+    static let testHostVariables = ["XCTestConfigurationFilePath", "XCTestBundlePath"]
 
     /// Whether this process hosts unit tests. Tests never reach Google, the service or the real Keychain, so the
     /// host runs on the fakes even when a local config holds real client IDs.
     public static func isTestHost(_ environment: [String: String]) -> Bool {
-        environment[testHostVariable] != nil
+        testHostVariables.contains { environment[$0] != nil }
     }
     #endif
 

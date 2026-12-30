@@ -28,6 +28,23 @@ struct MailViewsTests {
         ])
     }
 
+    /// The unread dot is the accent colour, as is the row a Mac list draws selected, so it is white there.
+    @Test func theUnreadDotShowsOnASelectedRow() throws {
+        let thread = MailModel(store: try Cached.store(), syncer: ScriptedSyncer()).threads[0]
+        func whites(_ prominence: BackgroundProminence) throws -> Int {
+            let row = InboxRow(thread: thread).frame(width: 300).background(.black)
+                .environment(\.backgroundProminence, prominence)
+            let image = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: row).cgImage))
+            // The dot's own column, 8 points wide.
+            return try (0..<image.pixelsHigh).filter { y in
+                let colour = try #require(image.colorAt(x: 4, y: y)?.usingColorSpace(.sRGB))
+                return min(colour.redComponent, colour.greenComponent, colour.blueComponent) > 0.95
+            }.count
+        }
+        #expect(try whites(.standard) == 0)
+        #expect(try whites(.increased) >= 6)
+    }
+
     /// What stands in for the rows, by the identifiers the iPhone's UI tests look for.
     @Test func anInboxWithNoRowsSaysWhy() async throws {
         func shown(_ mail: MailModel, grants: Bool = true) async throws -> [String] {

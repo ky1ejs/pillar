@@ -8,6 +8,8 @@ import SwiftUI
 /// shows it adds what a tap, a click or a swipe does, and marks it with `redactedMail()`.
 public struct InboxRow: View {
     let thread: InboxThread
+    /// Increased where a Mac list draws the row selected, on the accent colour.
+    @Environment(\.backgroundProminence) private var backgroundProminence
 
     public init(thread: InboxThread) {
         self.thread = thread
@@ -16,7 +18,7 @@ public struct InboxRow: View {
     public var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Circle()
-                .fill(thread.isUnread ? Color.accentColor : .clear)
+                .fill(dot)
                 .frame(width: 8, height: 8)
                 .padding(.top, 6)
                 .accessibilityHidden(true)
@@ -57,5 +59,10 @@ public struct InboxRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityValue(thread.isUnread ? "Unread" : "")
+    }
+
+    private var dot: Color {
+        guard thread.isUnread else { return .clear }
+        return backgroundProminence == .increased ? .white : .accentColor
     }
 }
