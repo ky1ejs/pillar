@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 /// The logo a company publishes for mail apps, an SVG file from any host, read by the app itself (decisions 0135,
-/// 0156, 0180 and 0183). It takes a short list of elements, attributes and path commands, and refuses the whole file for
+/// 0156, 0180 and 0185). It takes a short list of elements, attributes and path commands, and refuses the whole file for
 /// anything else, so nothing in one can run, load or name another file. Every cost a file can cause has a bound here.
 struct CompanyLogoFile {
     /// The drawing's width and height in pixels, whatever size the file claims.

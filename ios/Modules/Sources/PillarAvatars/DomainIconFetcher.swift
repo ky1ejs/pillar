@@ -352,7 +352,8 @@ public struct DomainIconFetcher: Sendable {
         }
         // A cancelled stream ends as a finished one does.
         try Task.checkCancellation()
-        // Fewer bytes than declared, which is -1 if nothing was or the body came gzipped: cut short on the way, so not what the site has to give.
+        // Fewer bytes than declared, which is -1 if nothing was or the body came gzipped: cut short on the way, so not what the
+        // site has to give.
         guard data.count >= declared else { throw NoAnswer.failed }
         return data
     }

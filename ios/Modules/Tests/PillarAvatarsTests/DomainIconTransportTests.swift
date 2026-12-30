@@ -74,7 +74,7 @@ struct DomainIconTransportTests {
         #expect(listener.asked.hasPrefix("GET /favicon.ico "), "The second path wasn't asked: \(listener.asked)")
     }
 
-    /// Decisions 0135 and 0183: a company's logo is fetched on the app's own transport, as it is or gzipped, whether or not the
+    /// Decisions 0135 and 0185: a company's logo is fetched on the app's own transport, as it is or gzipped, whether or not the
     /// server says so. One sent in another way is refused, and so is one too large or that unpacks to too much, of which the
     /// transport passes on no more than the limit.
     @Test func aLogoIsTakenOnlySmallAndPlainOrGzipped() async throws {

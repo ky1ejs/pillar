@@ -136,7 +136,7 @@ public struct RemoteImageFetcher: RemoteImageFetching {
     ///
     /// With `takesGzip`, `URLSession` unpacks a gzipped body whatever was asked for, and `byteLimit` counts what comes out. It
     /// hands over all that one read from the network unpacks to, so up to some 16 MB can be held before the count ends it
-    /// (decision 0183).
+    /// (decision 0185).
     package struct SessionTransport: RemoteImageTransport {
         private let session: URLSession
         private let byteLimit: Int

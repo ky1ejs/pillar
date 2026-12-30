@@ -1,4 +1,4 @@
-# 0183. The logo reader draws gradients and a rectangle's stroke, and takes a gzipped file
+# 0185. The logo reader draws gradients and a rectangle's stroke, and takes a gzipped file
 
 - **Date:** 2026-12-30
 - **Source:** PILLAR-400 (goal: sender avatars), the follow-up that [0180](0180-the-logo-reader-takes-files-as-design-tools-export-them.md) names. The rules below are the loop's choice.
@@ -65,6 +65,10 @@ A gradient and a stroke count as lines because a row looks at each line once. So
 ## Asked again with this update
 
 As in 0180, with the same table and the same cost: each company without a picture starts a round, and each with an icon whose logo may have been refused has its record and file asked for once. The same migration runs a second time, after 0180's.
+
+A company may be due both for its logo and for the larger icon of [0179](0179-a-small-icon-is-asked-for-at-180-pixels-and-a-tile-fills-its-circle.md). As 0179 has it, the logo comes first, in the same lookup, and the larger icon isn't asked for if there is a logo.
+
+**In the circle,** 0179's rule for a tile holds for these drawings too. A logo with a gradient fills its circle only if the gradient is within the tile and one colour runs all along the edge. One whose gradient reaches the edge shows as it is.
 
 **Alternatives.** A table of 256 colours for each gradient makes a pixel cheaper, but puts a hard step between two colours in the wrong place where the gradient is far longer than the drawing. Reading gzip only without the header would leave out servers that name it. A limit on the number of gradients alone would let their cost come on top of the most lines.
 

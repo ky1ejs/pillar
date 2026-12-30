@@ -684,10 +684,11 @@ struct LookupAgainTests {
         #expect(fixture.asked.isEmpty)
     }
 
-    // MARK: Once more, for the logos an earlier reader refused (decisions 0180 and 0183)
+    // MARK: Once more, for the logos an earlier reader refused (decisions 0180 and 0185)
 
-    /// Those two readers each came with an update. This is the newest migration of the version before.
-    private nonisolated static let versions = [Schema.lookupsAgain, Schema.logosReadAgain]
+    /// Those two readers each came with an update. These are the newest migrations of the versions before them, the last with
+    /// decision 0179's.
+    private nonisolated static let versions = [Schema.lookupsAgain, Schema.logosReadAgain, Schema.largerIcons]
 
     /// The first sync after the update looks each company without a picture up in full, and none does then for 30 days. Also one
     /// whose logo an open asked for again, with no answer.
@@ -761,14 +762,17 @@ struct LookupAgainTests {
     private nonisolated static let small = "https://shop.example/i.png?height=32&width=32"
     private nonisolated static let large = "https://shop.example/i.png?height=180&width=180"
 
-    /// The store of a company whose icon came from its home page, with that icon kept at `side` pixels.
-    private func fixtureWithIconFromAPage(side: Int, newest: String = Schema.logosReadAgain) async throws -> Fixture {
+    /// The store of a company whose icon came from its home page, with that icon kept at `side` pixels. DNS has said that it has
+    /// no logo, unless `isLogoRefused`. `owing` sets what decision 0179's version keeps for the larger icon.
+    private func fixtureWithIconFromAPage(
+        side: Int, isLogoRefused: Bool = false, newest: String = Schema.logosReadAgain, owing: String? = nil
+    ) async throws -> Fixture {
         let store = try await storeFromMain("""
-            INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('shop.example', AGO, 0);
+            INSERT INTO companyLogo (domain, askedAt, hasLogo, daysWithoutRecord) VALUES ('shop.example', AGO, 0, \(isLogoRefused ? 0 : 1));
             INSERT INTO iconHost (host, askedAt, result) VALUES ('shop.example', AGO, 'icon');
             INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', AGO, 'icon');
             INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', AGO, 1);
-            """, newest: newest)
+            """ + (owing.map { "UPDATE homePage SET \($0);" } ?? ""), newest: newest)
         let fixture = try Fixture(store: store)
         try await fixture.keep(TestIcon.png(side, side))
         fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
@@ -803,7 +807,7 @@ struct LookupAgainTests {
     /// From a store without 0180 either, one lookup asks for the logo and then the larger icon, unless there is a logo now.
     @Test(arguments: [true, false])
     func aRefusedLogoComesBeforeALargerIcon(hasLogo: Bool) async throws {
-        let fixture = try await fixtureWithIconFromAPage(side: 32, newest: Schema.lookupsAgain)
+        let fixture = try await fixtureWithIconFromAPage(side: 32, isLogoRefused: true, newest: Schema.lookupsAgain)
         defer { fixture.remove() }
         if hasLogo { fixture.answer(Self.logo) { .image(TestLogo.square) } }
         fixture.answer(Self.large) { .image(TestIcon.png(180, 180)) }
@@ -962,12 +966,14 @@ struct LookupAgainTests {
     }
 
     /// No other company with a picture is asked: one whose icon came from a usual path or is as large as the avatar needs, one
-    /// that shows a logo, one whose file is gone, and a host below the main domain.
+    /// that shows a logo, one whose file is gone, and a host below the main domain. The last has a main domain without a
+    /// picture, so the update of decision 0185 looks that up in full, once.
     @Test(arguments: ["from a path", "large", "with a logo", "no file", "below"])
     func noOtherPictureIsLookedForAgain(kind: String) async throws {
         let host = kind == "below" ? "news.shop.example" : "shop.example"
         var rows = """
-            INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('shop.example', AGO, \(kind == "with a logo" ? 1 : 0));
+            INSERT INTO companyLogo (domain, askedAt, hasLogo, daysWithoutRecord)
+              VALUES ('shop.example', AGO, \(kind == "with a logo" ? "1, 0" : "0, 1"));
             INSERT INTO iconHost (host, askedAt, result) VALUES ('\(host)', AGO, 'icon');
             INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', AGO, 1);
             """
@@ -983,7 +989,7 @@ struct LookupAgainTests {
         defer { fixture.remove() }
         if kind != "no file" { try await fixture.keep(TestIcon.png(kind == "large" ? 120 : 32, kind == "large" ? 120 : 32), of: host) }
         try await fixture.sync(days: 20, openingEvery: 7)
-        #expect(fixture.asked.isEmpty)
+        #expect(fixture.asked == (kind == "below" ? Self.all : []))
     }
 
     /// An icon that this version keeps is as large as the site gives, so there is nothing to look for again.
@@ -1012,6 +1018,45 @@ struct LookupAgainTests {
         try await fixture.end()
         #expect(fixture.asked == [Self.page, Self.large])
         #expect(await side(fixture) == 120)
+    }
+
+    /// What decision 0179's version has kept for the larger icon, and the days on which that is then looked for.
+    struct Owed: Sendable {
+        let kept: String, days: [Int]
+    }
+
+    private nonisolated static let owed = [
+        Owed(kept: "largerIconTries = 3", days: [0]),
+        // Two are left of the first round's three days, the last an hour ago.
+        Owed(kept: "largerIconTries = 2, largerIconAskedAt = AGO", days: [1]),
+        // Both wait for a round of their own.
+        Owed(kept: "largerIconTries = 2, largerIconTriesLater = 2, largerIconAskedAt = AGO", days: [30]),
+        Owed(kept: "largerIconTries = 0, largerIconAskedAt = AGO", days: []),
+    ]
+
+    /// From a store as 0179's version leaves it, the update of decision 0185 asks for the refused logo once and first. The larger
+    /// icon that the store still owes comes in the same lookup if it is due, on its own day if not, and never beside a logo.
+    @Test(arguments: owed, ["read now", "refused again", "no answer"])
+    func aRefusedLogoComesBeforeTheLargerIconStillOwed(owed: Owed, outcome: String) async throws {
+        for isOpened in [false, true] {
+            let fixture = try await fixtureWithIconFromAPage(
+                side: 32, isLogoRefused: true, newest: Schema.largerIcons, owing: owed.kept)
+            defer { fixture.remove() }
+            switch outcome {
+            case "read now": fixture.answer(Self.logo) { .image(TestLogo.square) }
+            case "no answer": fixture.fail([Self.logo])
+            default: break
+            }
+            fixture.answer(Self.large) { .image(TestIcon.png(180, 180)) }
+            if isOpened { try await fixture.open() } else { try await fixture.sync() }
+            let days = outcome == "read now" ? [] : owed.days
+            #expect(fixture.asked == [Self.record, Self.logo] + (days == [0] ? [Self.page, Self.large] : []), "\(isOpened)")
+            try await fixture.sync(days: 60)
+            #expect(fixture.asked == [Self.record, Self.logo] + (days.isEmpty ? [] : [Self.page, Self.large]), "\(isOpened)")
+            #expect(fixture.days(Self.large) == days, "\(isOpened)")
+            #expect(await side(fixture) == (days.isEmpty ? 32 : 120))
+            #expect((await fixture.icons.logo(for: "news.shop.example") != nil) == (outcome == "read now"))
+        }
     }
 
     // MARK: A body cut short

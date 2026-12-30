@@ -544,13 +544,13 @@ enum Schema {
                 """)
         }
 
-        // For gradients, strokes and gzip (decision 0183).
+        // For gradients, strokes and gzip (decision 0185).
         migrator.registerMigration(logosReadOnceMore, migrate: askAgainForLogos)
 
         return migrator
     }
 
-    /// The logo reader takes files it refused before (decisions 0180 and 0183), and a refused logo is kept as none is.
+    /// The logo reader takes files it refused before (decisions 0180 and 0185), and a refused logo is kept as none is.
     private static func askAgainForLogos(_ db: Database) throws {
         // Each main domain without a picture starts a round, as in `lookupsAgain`, with nothing noted of a logo asked for
         // again since.

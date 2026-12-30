@@ -63,7 +63,7 @@ public struct FakeDomainIconTransport: RemoteImageTransport {
 }
 
 /// The fake-data mode's logo records: three made-up companies publish a logo, each at `files.example.com`. The app refuses
-/// Brackenbury's for a stroke along a line (decision 0183). With `--pillar-fake-icons=unreachable`, no record can be looked up.
+/// Brackenbury's for a stroke along a line (decision 0185). With `--pillar-fake-icons=unreachable`, no record can be looked up.
 public struct FakeCompanyLogos: CompanyLogoRecords {
     private let isReachable: Bool
 

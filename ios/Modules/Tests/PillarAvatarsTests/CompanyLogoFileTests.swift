@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PillarAvatars
 
-/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135, 0156, 0180 and 0183).
+/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135, 0156, 0180 and 0185).
 @Suite(.timeLimit(.minutes(10)))
 struct CompanyLogoFileTests {
     private static let shape = "<rect width=\"100\" height=\"100\"/>"
