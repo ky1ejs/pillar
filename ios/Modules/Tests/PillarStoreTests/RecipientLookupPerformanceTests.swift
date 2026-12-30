@@ -9,21 +9,22 @@ import Testing
 /// The fixture's four people would make every lookup trivial, so each message keeps its id, thread, date and labels
 /// but gets a cast from `people`, thousands of made-up addresses on example.com and four of its subdomains: every
 /// message Sam sent (each fourth) goes to two people and copies one, with Gmail's `SENT` label, and every other
-/// message is from one person to Sam, every third copying another. Each lookup is timed on a store that is already
+/// message is from one person to Sam, every third copying another. Each lookup is measured on a store that is already
 /// open, from the call to its rows, read on the store's reader as compose's lookup reads it. Three texts:
 /// - `m`, which about half the addresses match, by a name, the address or the `mail` domain: the worst case, where
 ///   the most addresses are ranked.
 /// - `may`, which a few match: the usual case.
 /// - `studio.example.com`, a domain.
 ///
-/// As in `SearchPerformanceTests`, the fastest of `samples` runs is held to the limit, since a shared runner's noise
-/// only ever adds time, and every sample is printed and attached, with the device, the message count and the
-/// distinct address count. Each answer is checked against the ranking worked out in Swift from the messages.
+/// As in `InboxPerformanceTests`, the 50 ms are processor time as the quiet Mac Studio would take it, and each lookup's
+/// work has a limit of about twice what it took on 2026-12-29, when the slowest took 2 ms. Both are printed and
+/// attached, with the device, the message count and the distinct address count. Each answer is checked against the
+/// ranking worked out in Swift from the messages.
 /// Nested in `InboxPerformanceTests`, which is serialized, so its fixture build doesn't run beside the others'.
 extension InboxPerformanceTests {
     @Suite struct RecipientLookupPerformanceTests {
         static let samples = 5
-        static let limit: Duration = .milliseconds(50)
+        static let limit = 50.0
         static let rows = 8
 
         static let firstNames = [
@@ -74,29 +75,29 @@ extension InboxPerformanceTests {
             let url = folder.appending(path: "Fixture.sqlite")
             let messages = Self.messages()
             try FastFixture.write(messages, to: url)
-            let store = try MailStore(url: url)
-            try store.replaceSendAs([SendAsAddress(
+            try MailStore(url: url).replaceSendAs([SendAsAddress(
                 address: Fixtures.me.address, displayName: Fixtures.me.name, isPrimary: true, isDefault: true)])
             let expected = ExpectedRanking(messages, own: Fixtures.me.address)
             let clock = ContinuousClock()
+            let counter = StoreWorkCounter()
+            let store = try counter.open(url)
 
             var lines: [String] = []
-            var slowest: (text: String, fastest: Duration) = ("", .zero)
-            for text in ["m", "may", "studio.example.com"] {
-                var times: [Duration] = []
-                var found: [RecipientSuggestion] = []
-                for _ in 0..<Self.samples {
-                    let started = clock.now
-                    found = try store.reader.read { db in
-                        try RecipientLookup.suggestions(matching: text, limit: Self.rows, db)
-                    }
-                    times.append(clock.now - started)
+            for (text, steps, pages) in [
+                ("m", 300_000, 16_000), ("may", 36_000, 2_000), ("studio.example.com", 115_000, 6_600),
+            ] {
+                let lookUp = {
+                    try store.read { db in try RecipientLookup.suggestions(matching: text, limit: Self.rows, db) }
                 }
-                let fastest = try #require(times.min())
+                let (found, work) = try counter.work(of: lookUp)
+                var time = try QuietTime()
+                for _ in 0..<Self.samples { _ = try time.measure(lookUp) }
+                let limit = StoreWork(statements: 70, steps: steps, pages: pages)
                 let matching = expected.matching(text)
-                lines.append("\"\(text)\" (\(matching.count) addresses match): \(found.count) rows, "
-                    + "\(times.map(ms).joined(separator: " ")); fastest \(ms(fastest))")
-                if fastest > slowest.fastest { slowest = (text, fastest) }
+                lines.append("\"\(text)\" (\(matching.count) addresses match): \(found.count) rows, \(work), "
+                    + "limit \(limit); \(time.samples), limit \(Self.limit)")
+                #expect(work.isWithin(limit), "\"\(text)\" ran \(work), over \(limit)")
+                #expect(time.milliseconds < Self.limit, "\"\(text)\" took \(time.samples)")
                 #expect(found.map(\.address) == Array(matching.prefix(Self.rows)), "\"\(text)\" ranked differently")
                 #expect(found.count == Self.rows)
             }
@@ -126,7 +127,7 @@ extension InboxPerformanceTests {
             try pool.close()
             let rebuild = batches.reduce(.zero, +)
             let longest = try #require(batches.max())
-            #expect(try store.reader.read { try RecipientLookup.suggestions(matching: "m", limit: Self.rows, $0) }
+            #expect(try store.read { try RecipientLookup.suggestions(matching: "m", limit: Self.rows, $0) }
                 .map(\.address)
                 == Array(expected.matching("m").prefix(Self.rows)))
             lines.append("ranking every row afresh \(ms(rebuild)) in \(batches.count) batches of "
@@ -134,10 +135,9 @@ extension InboxPerformanceTests {
             let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? "not a simulator"
             let timing = "PillarStore recipient lookup on \(device), \(messages.count) messages, "
                 + "\(expected.addressCount) distinct addresses, first \(Self.rows) rows: "
-                + lines.joined(separator: "; ") + "; limit \(ms(Self.limit))"
+                + lines.joined(separator: "; ")
             print(timing)
             Attachment.record(timing, named: "recipient-lookup-timing.txt")
-            #expect(slowest.fastest < Self.limit, "\"\(slowest.text)\" took \(slowest.fastest) at its fastest, over the \(Self.limit) limit: \(timing)")
         }
     }
 }

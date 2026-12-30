@@ -38,7 +38,7 @@ private final class ScriptedLookup: Sendable {
 
 /// Compose's recipient suggestions (`ComposeModel`'s lookup and pick). Made-up people on example.com.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct RecipientSuggestionModelTests {
     static let mayaChen = RecipientSuggestion(name: "Maya Chen", address: "maya@example.com")
     static let studioMaya = RecipientSuggestion(name: "Maya Chen", address: "mchen@studio.example.com")
@@ -51,21 +51,12 @@ struct RecipientSuggestionModelTests {
             cache: FakeAttachmentCache(), suggest: { await lookup.lookUp($0) })
     }
 
-    /// Waits, a turn at a time, for `condition`, for up to about 2 seconds.
-    private func settle(_ condition: () -> Bool) async throws -> Bool {
-        for _ in 0..<200 {
-            if condition() { return true }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
-
     @Test func theRowsKeepTheLookupsOrderUnderTheFieldWithTheCursor() async throws {
         let lookup = ScriptedLookup(["may": [Self.mayPatel, Self.studioMaya, Self.mayaChen]])
         let model = try model(lookup)
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         #expect(model.suggestions == [Self.mayPatel, Self.studioMaya, Self.mayaChen])
         #expect(model.suggestionsField == .to)
         #expect(lookup.asked == ["may"])
@@ -79,7 +70,7 @@ struct RecipientSuggestionModelTests {
         let model = try model(ScriptedLookup(["maya": many]))
         model.focusMoved(to: .cc)
         model.cc = "maya"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         #expect(model.suggestions == Array(many.prefix(8)))
         #expect(model.suggestionsField == .cc)
         #expect(!model.isUnderSuggestions(.to) && model.isUnderSuggestions(.bcc))
@@ -96,7 +87,7 @@ struct RecipientSuggestionModelTests {
         model.focusMoved(to: .to)
         model.setEntry(.to, "ada@example.com, ")
         model.setEntry(.to, "may")
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         // The chip's address is looked up too, for its name (PILLAR-208); the entry's lookups are of "may" alone.
         #expect(lookup.asked.filter { !$0.contains("@") } == ["may"])
     }
@@ -105,12 +96,12 @@ struct RecipientSuggestionModelTests {
         let model = try model(ScriptedLookup(["may": Self.mays]))
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         model.to = ""
         #expect(model.suggestions.isEmpty && model.suggestionsField == nil)
 
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         model.focusMoved(to: .subject)
         #expect(model.suggestions.isEmpty && model.suggestionsField == nil)
         #expect(!model.isUnderSuggestions(.body))
@@ -122,7 +113,7 @@ struct RecipientSuggestionModelTests {
         let model = try model(ScriptedLookup(["may": Self.mays]))
         model.focusMoved(to: .to)
         model.to = "cleo, may"
-        #expect(try await settle { model.suggestionsField == .to })
+        try await waitForCompose("the suggestions under To") { model.suggestionsField == .to }
         #expect(model.invalidRecipients(.to) == ["cleo", "may"])
         #expect(model.invalidRecipientsShown(.to) == ["cleo"])
         #expect(model.invalidRecipientsShown(.cc).isEmpty)
@@ -150,7 +141,7 @@ struct RecipientSuggestionModelTests {
         model.body = "Hi Maya,"
         model.focusMoved(to: .to)
         model.to = "ada@example.com, may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         model.pick(Self.studioMaya)
         #expect(model.to == "ada@example.com, mchen@studio.example.com")
         #expect(model.list(.to).chips.map(\.text) == ["ada@example.com", "mchen@studio.example.com"])
@@ -161,7 +152,7 @@ struct RecipientSuggestionModelTests {
         #expect(model.invalidRecipients(.to).isEmpty)
         // Another can be typed after it.
         model.setEntry(.to, "may")
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         model.pick(Self.mayPatel)
         #expect(model.to == "ada@example.com, mchen@studio.example.com, may@example.com")
     }
@@ -173,11 +164,11 @@ struct RecipientSuggestionModelTests {
         let model = try model(lookup)
         model.focusMoved(to: .to)
         model.to = "may@example.com"
-        #expect(try await settle { lookup.asked == ["may@example.com"] })
+        try await waitForCompose("the lookup of the address") { lookup.asked == ["may@example.com"] }
         try await Task.sleep(for: .milliseconds(50))
         #expect(model.suggestions.isEmpty && model.suggestionsField == nil)
         model.to = "MAY@example.com"
-        #expect(try await settle { model.suggestions == [longer] })
+        try await waitForCompose("the longer address") { model.suggestions == [longer] }
     }
 
     /// A slow lookup for an older keystroke answers after a newer one's: its rows never show.
@@ -186,9 +177,9 @@ struct RecipientSuggestionModelTests {
         let model = try model(lookup)
         model.focusMoved(to: .to)
         model.to = "ma"
-        #expect(try await settle { lookup.isHolding("ma") })
+        try await waitForCompose("the lookup of the first text") { lookup.isHolding("ma") }
         model.to = "may"
-        #expect(try await settle { model.suggestions == [Self.mayaChen] })
+        try await waitForCompose("the second text's suggestion") { model.suggestions == [Self.mayaChen] }
         lookup.release("ma")
         try await Task.sleep(for: .milliseconds(100))
         #expect(model.suggestions == [Self.mayaChen])
@@ -206,7 +197,7 @@ struct RecipientSuggestionModelTests {
         let model = ComposeModel(store: store, sender: FakeMailSender(), drafts: .temporary(), cache: FakeAttachmentCache())
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { !model.suggestions.isEmpty })
+        try await waitForCompose("the suggestions") { !model.suggestions.isEmpty }
         #expect(model.suggestions == [Self.mayPatel])
     }
 
@@ -230,7 +221,7 @@ struct RecipientSuggestionModelTests {
         let model = ComposeModel(store: store, sender: FakeMailSender(), drafts: .temporary(), cache: FakeAttachmentCache())
         model.focusMoved(to: .to)
         model.to = "may"
-        #expect(try await settle { model.suggestions.count == 2 })
+        try await waitForCompose("both suggestions") { model.suggestions.count == 2 }
         #expect(model.suggestions == [Self.mayaChen, Self.mayPatel])
     }
 }

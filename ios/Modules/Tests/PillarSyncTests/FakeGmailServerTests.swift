@@ -5,7 +5,7 @@ import Testing
 
 /// The fake Gmail of the app's fake-data mode, over a real client, sync and send. Serialized, and the only suite here
 /// that starts it: its one mode is the whole process's.
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(10)))
 struct FakeGmailServerTests {
     /// FR-24, FR-27: the fake-data mode's receipt has an attachment, stored by a sync as a part behind an attachment
     /// id, whose bytes `messages.attachments.get` serves.

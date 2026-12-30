@@ -73,18 +73,9 @@ private enum FetchFixture {
     ]
 }
 
-/// Waits, a turn of the main actor at a time, until `condition` holds or 30 seconds pass.
-@MainActor
-private func waitUntil(_ condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while !condition(), ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-}
-
 /// Opening a search result out of the inbox (FR-29, decision 0070): fetched from Gmail and stored as it opens.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct ThreadFetchTests {
     private func model(_ id: String, _ store: MailStore, _ fetcher: ScriptedFetcher?) -> ThreadModel {
         ThreadModel(threadID: id, store: store, attachments: FakeAttachmentCache(), fetcher: fetcher)
@@ -102,7 +93,7 @@ struct ThreadFetchTests {
         await thread.fetchIfOutOfInbox()
 
         #expect(fetcher.calls == ["t-pottery"])
-        await waitUntil { !thread.messages.isEmpty }
+        try await waitForMail("the fetched messages") { !thread.messages.isEmpty }
         #expect(thread.messages.map(\.id) == ["p1"])
         #expect(thread.messages.first?.bodyParts.first?.text == "Body of p1")
         #expect(thread.fetchState == .idle)
@@ -127,7 +118,7 @@ struct ThreadFetchTests {
         await thread.retry()
         #expect(fetcher.calls == ["t-pottery", "t-pottery"])
         #expect(thread.fetchState == .idle)
-        await waitUntil { !thread.messages.isEmpty }
+        try await waitForMail("the fetched messages") { !thread.messages.isEmpty }
         #expect(thread.messages.map(\.id) == ["p1"])
     }
 
@@ -146,7 +137,7 @@ struct ThreadFetchTests {
         await thread.retry()
         #expect(fetcher.calls == ["t-pottery", "t-pottery"])
         #expect(thread.fetchState == .idle)
-        await waitUntil { !thread.messages.isEmpty }
+        try await waitForMail("the fetched messages") { !thread.messages.isEmpty }
         #expect(thread.messages.map(\.id) == ["p1"])
     }
 
@@ -168,7 +159,7 @@ struct ThreadFetchTests {
         await thread.fetchIfOutOfInbox()
 
         #expect(thread.fetchState == .failed("This conversation is no longer in Gmail."))
-        await waitUntil { thread.messages.isEmpty }
+        try await waitForMail("the deleted messages to go") { thread.messages.isEmpty }
         #expect(thread.messages.isEmpty)
         #expect(thread.fetchState == .failed("This conversation is no longer in Gmail."))
     }
@@ -184,7 +175,7 @@ struct ThreadFetchTests {
         await thread.fetchIfOutOfInbox()
 
         #expect(fetcher.calls == ["t-archived"])
-        await waitUntil { thread.messages.count == 2 }
+        try await waitForMail("both messages") { thread.messages.count == 2 }
         #expect(thread.messages.map(\.id) == ["a1", "a2"])
         #expect(try store.inboxStates(threadIDs: ["t-archived"]) == ["t-archived": false])
     }

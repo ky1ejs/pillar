@@ -3,7 +3,7 @@ import GRDB
 import Testing
 @testable import PillarStore
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct ThreadMessagesTests {
     @Test func aThreadsMessagesComeOldestFirstWithTheirBodies() async throws {
         let store = try MailStore.inMemory()

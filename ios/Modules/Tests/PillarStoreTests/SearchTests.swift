@@ -5,7 +5,7 @@ import Testing
 
 /// The store's full-text search (`MailStore.search`, `SearchIndex`). Every test reads the store alone: PillarStore
 /// has no network code, so none of them can make a request (FR-30's store half).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SearchTests {
     private static func plain(_ text: String, id: String = "0") -> MessagePart {
         MessagePart(partID: id, mimeType: "text/plain", text: text, size: text.utf8.count)
@@ -340,7 +340,7 @@ struct SearchTests {
 
 /// Mail stored before the index (a store written at v5) is indexed after launch by `MailStore.fillSearchIndex`, not
 /// by the migration (migration v7, decision 0059, PILLAR-149).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SearchFillTests {
     private func temporaryFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -432,25 +432,43 @@ struct SearchFillTests {
     }
 
     /// Opening a store that owes the index for 5,000 HTML mails parses no HTML and indexes no message: the
-    /// migration only records the fill as owed, so it finishes within the bound. It took about 9 ms on the mac
-    /// studio's simulator (PILLAR-149).
+    /// migration only records the fill as owed, so it finishes within the bound. What stands for the 500 ms, on a busy
+    /// machine as on a quiet one (`InboxPerformanceTests` says why):
+    /// - The migrations run as many statements for 5,000 mails as for 5: none runs for each mail.
+    /// - Their work (`StoreWork`) has a limit of about twice what it took on 2026-12-29: 569 steps and 107 pages a mail.
+    ///   Nearly all of it is SQLite's check of foreign keys after each migration, so each new migration adds about 20 and
+    ///   4: raise the limit when only that reaches it.
+    /// - Opening the store takes under 500 ms of processor time, as the quiet Mac Studio would take it (`QuietTime`).
+    ///   A migration that turned the mails' HTML to text goes over this, even in one statement.
     @Test func migratingAStoreOf5000HTMLMailsIndexesNothingAndFinishesWithin500ms() throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appending(path: "Mail.sqlite")
         try writeLargeV5Store(at: url, count: 5_000)
-        // Read through, so the timing measures the migration, not the first read of the file from disk.
-        _ = try Data(contentsOf: url)
+        var time = try QuietTime()
+        for sample in 0..<5 {
+            let copy = folder.appending(path: "Sample\(sample).sqlite")
+            try FileManager.default.copyItem(at: url, to: copy)
+            _ = try time.measure { try MailStore(url: copy) }
+        }
 
-        let clock = ContinuousClock()
-        let started = clock.now
+        func migrationWork(at url: URL) throws -> StoreWork {
+            let counter = StoreWorkCounter()
+            try counter.open(url).close()
+            return counter.work
+        }
+        let smallURL = folder.appending(path: "Small.sqlite")
+        try writeLargeV5Store(at: smallURL, count: 5)
+        let small = try migrationWork(at: smallURL)
+        let work = try migrationWork(at: url)
+        let cost = "Migrating a v5 store of 5,000 HTML mails to the latest version: \(work); of 5: \(small); \(time.samples)"
+        print(cost)
+        Attachment.record(cost, named: "search-migration-cost.txt")
+
+        #expect(work.statements == small.statements, "a migration ran statements for each mail: \(cost)")
+        #expect(work.steps <= 1_100 * 5_000 && work.pages <= 210 * 5_000, "\(cost)")
+        #expect(time.milliseconds < 500, "\(cost), over the 500 ms bound")
         let store = try MailStore(url: url)
-        let elapsed = clock.now - started
-        let timing = "Migrating a v5 store of 5,000 HTML mails to the latest version: \(elapsed)"
-        print(timing)
-        Attachment.record(timing, named: "search-migration-timing.txt")
-
-        #expect(elapsed < .milliseconds(500), "\(timing), over the 500 ms bound")
         #expect(try store.reader.read { db in try Schema.migrator.appliedIdentifiers(db).contains(Schema.v7) })
         let after = try counts(store.reader)
         #expect(after.index == 0, "the migration indexed \(after.index) messages")

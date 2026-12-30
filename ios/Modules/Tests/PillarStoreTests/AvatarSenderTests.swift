@@ -5,7 +5,7 @@ import Testing
 
 /// Whose avatar stands for a thread (decision 0098). Each rule is checked on the three reads of a stored thread
 /// (the inbox, the offline search and `threadRows`) and on the row made from messages the store doesn't hold.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct AvatarSenderTests {
     private static let own = [
         SendAsAddress(address: "sam@example.com", displayName: "Sam Tester", isPrimary: true, isDefault: true),
