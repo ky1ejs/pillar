@@ -93,12 +93,6 @@ struct InboxView: View {
     enum ID {
         /// The list, in every state: the signed-in root the sign-in UI tests wait for.
         static let list = "root-view"
-        static let firstSync = "inbox-first-sync"
-        static let empty = "inbox-empty"
-        static let failed = "inbox-failed"
-        static let retry = "inbox-retry"
-        static let grantAccess = "inbox-grant-access"
-        static let syncError = "inbox-sync-error"
         static func row(_ threadID: String) -> String { "inbox-row-\(threadID)" }
     }
 
@@ -222,12 +216,7 @@ struct InboxView: View {
                     .accessibilityIdentifier("inbox-triage-unavailable")
             }
             if let error = syncNote {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier(ID.syncError)
-                // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
-                if offersGmailAccess { grantAccessButton }
+                InboxSyncNote(note: error, offersGmailAccess: offersGmailAccess, onGrantAccess: onGrantAccess)
             }
             // A reorder or banner can move the touched row. Hold its layout through the swipe or the thread push.
             ForEach(threads) { thread in
@@ -353,7 +342,7 @@ struct InboxView: View {
         .alert("Conversation Couldn't Be Updated", isPresented: $triageFailed) {
             Button("OK", role: .cancel) {}
         }
-        .overlay { if pressedRow == nil, departures.isEmpty { placeholder } }
+        .overlay { if pressedRow == nil, departures.isEmpty { InboxPlaceholder(mail: mail, onGrantAccess: onGrantAccess) } }
         .safeAreaInset(edge: .bottom) {
             if let accountID, parkedArchives > 0 {
                 VStack(alignment: .leading, spacing: 8) {
@@ -590,38 +579,6 @@ struct InboxView: View {
         guard !mail.threads.isEmpty, let times = LaunchClock.inboxShown() else { return }
         launchToInbox = "launch-to-inbox-ms=\(LaunchClock.milliseconds(times.sinceProcessStart))"
             + ",\(LaunchClock.milliseconds(times.sinceAppInit))"
-    }
-
-    /// What shows in place of rows when there are none. Never shown over cached threads.
-    @ViewBuilder private var placeholder: some View {
-        switch mail.content {
-        case .threads:
-            EmptyView()
-        case .firstSync:
-            ProgressView("Getting your mail…")
-                .accessibilityIdentifier(ID.firstSync)
-        case .empty:
-            ContentUnavailableView("No Mail", systemImage: "tray", description: Text("The inbox is empty."))
-                .accessibilityIdentifier(ID.empty)
-        case .failed(let message):
-            ContentUnavailableView {
-                Label(mail.failureTitle, systemImage: mail.needsGmailAccess ? "lock" : "wifi.exclamationmark")
-                    .accessibilityIdentifier(ID.failed)
-            } description: {
-                Text(message)
-            } actions: {
-                if mail.offersGmailAccess { grantAccessButton.buttonStyle(.borderedProminent) }
-                Button("Try Again") { Task { await mail.refresh() } }
-                    .accessibilityIdentifier(ID.retry)
-            }
-        }
-    }
-
-    @ViewBuilder private var grantAccessButton: some View {
-        if let onGrantAccess {
-            Button("Give Pillar Access to Gmail") { Task { await onGrantAccess() } }
-                .accessibilityIdentifier(ID.grantAccess)
-        }
     }
 }
 

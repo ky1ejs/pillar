@@ -28,6 +28,44 @@ struct MailViewsTests {
         ])
     }
 
+    /// What stands in for the rows, by the identifiers the iPhone's UI tests look for.
+    @Test func anInboxWithNoRowsSaysWhy() async throws {
+        func shown(_ mail: MailModel, grants: Bool = true) async throws -> [String] {
+            let placeholder = InboxPlaceholder(mail: mail, onGrantAccess: grants ? {} : nil)
+            return try await elements(of: placeholder) { !$0.isEmpty }.map(\.id).filter { !$0.isEmpty }
+        }
+        #expect(try await shown(MailModel(store: .inMemory(), syncer: ScriptedSyncer())).contains("inbox-first-sync"))
+
+        let synced = try MailStore.inMemory()
+        try synced.apply(SyncBatch(historyID: "100"))
+        #expect(try await shown(MailModel(store: synced, syncer: ScriptedSyncer())).contains("inbox-empty"))
+
+        let refused = MailModel(store: try .inMemory(), syncer: ScriptedSyncer { throw GmailRefusals.scopeMissing })
+        await refused.refresh()
+        #expect(try await shown(refused) == ["inbox-failed", "inbox-grant-access", "inbox-retry"])
+        #expect(try await shown(refused, grants: false) == ["inbox-failed", "inbox-retry"])
+
+        let offline = MailModel(store: try .inMemory(), syncer: ScriptedSyncer { throw URLError(.notConnectedToInternet) })
+        await offline.refresh()
+        #expect(try await shown(offline) == ["inbox-failed", "inbox-retry"])
+
+        let cached = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
+        #expect(try await elements(of: VStack { InboxPlaceholder(mail: cached, onGrantAccess: {}); Text("end") }) {
+            !$0.isEmpty
+        }.map(\.value) == ["end"])
+    }
+
+    @Test func aFailedSyncOverMailIsANoteWithTheButtonThatHelps() async throws {
+        func shown(offers: Bool) async throws -> [Element] {
+            try await elements(of: VStack {
+                InboxSyncNote(note: "Gmail refused.", offersGmailAccess: offers, onGrantAccess: {})
+            }) { !$0.isEmpty }
+        }
+        #expect(try await shown(offers: true).map(\.id) == ["inbox-sync-error", "inbox-grant-access"])
+        let alone = try await shown(offers: false)
+        #expect(alone.map(\.id) == ["inbox-sync-error"] && alone.map(\.value) == ["Gmail refused."])
+    }
+
     @Test func theSearchResultsHaveTheirSwitchAndList() async throws {
         let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
         mail.search.text = "fernsby"
