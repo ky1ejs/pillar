@@ -23,11 +23,11 @@ final class RecipientAvatarTests {
     private static let bea = RecipientSuggestion(name: "Bea Thornton", address: "Bea@Fernway.example")
     private static let ada = RecipientSuggestion(name: "Ada Fernsby", address: "ada@example.com")
     /// The sky in Bruno's picture, which fills most of it.
-    private static let sky = Color(hex: 0x00C8E6)
-    private static let icon = TestIcon.color
+    static let sky = Color(hex: 0x00C8E6)
+    static let icon = TestIcon.color
 
     private let folder = FileManager.default.temporaryDirectory.appending(path: "RecipientAvatar-\(UUID().uuidString)")
-    private let sites = RecordingSites { url in
+    let sites = RecordingSites { url in
         .image(url.path() == "/logo.svg" ? TestLogo.square : TestIcon.png(180, 180))
     }
 
@@ -133,7 +133,7 @@ final class RecipientAvatarTests {
     }
 
     /// Names a logo on each company's own site, and records the domains asked for.
-    private final class Records: CompanyLogoRecords {
+    final class Records: CompanyLogoRecords {
         private let recorded = Mutex<[String]>([])
         var asked: [String] { recorded.withLock { $0 } }
 
@@ -296,11 +296,11 @@ final class RecipientAvatarTests {
 
     // MARK: Helpers
 
-    private static func initials(_ person: RecipientSuggestion) -> Color {
+    static func initials(_ person: RecipientSuggestion) -> Color {
         DrawnInitials(sender: EmailAddress(name: person.name, address: person.address)).color
     }
 
-    private func icons(_ store: MailStore, records: Records? = nil) -> DomainIcons {
+    func icons(_ store: MailStore, records: Records? = nil) -> DomainIcons {
         DomainIcons(store: store, fetcher: DomainIconFetcher(transport: sites), logoRecords: records, folder: folder,
                     isOnline: { true })
     }
@@ -313,7 +313,7 @@ final class RecipientAvatarTests {
     }
 
     /// Stores verified mail from each address and opens it, as a thread does, until the first one's icon is held.
-    private func open(_ addresses: [String], in store: MailStore, _ icons: DomainIcons) async throws {
+    func open(_ addresses: [String], in store: MailStore, _ icons: DomainIcons) async throws {
         let shared = try #require(SharedMailboxDomains.bundled)
         try store.apply(SyncBatch(messages: addresses.enumerated().map { message("o\($0)", from: $1) }))
         icons.opened(try store.recordOpenedDomains(messageIDs: addresses.indices.map { "o\($0)" }, at: .now) {
@@ -327,23 +327,23 @@ final class RecipientAvatarTests {
         try #require(try store.picturesFound() > 0, "The icon never came")
     }
 
-    private func message(_ id: String, from address: String) -> Message {
+    func message(_ id: String, from address: String) -> Message {
         Message(
             id: id, threadID: id, internalDate: Date(timeIntervalSince1970: 1_797_000_000),
             labelIDs: [PillarStore.Label.inboxID], snippet: "",
             headers: MessageHeaders(subject: "News", from: EmailAddress(address: address)), dmarcVerdict: .pass)
     }
 
-    /// Every row of the two tables the icons keep, as text.
-    private func iconRows(_ store: MailStore) throws -> [String] {
+    /// Every row of the tables the icons and logos keep, as text.
+    func iconRows(_ store: MailStore) throws -> [String] {
         try store.reader.read { db in
-            try ["openedDomain", "iconHost"].flatMap { table in
+            try ["openedDomain", "iconHost", "homePage", "companyLogo", "inboxLookup"].flatMap { table in
                 try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY 1").map { "\(table) \($0)" }
             }
         }
     }
 
-    private func show(_ view: some View, _ photos: ContactPhotos?, _ icons: DomainIcons) throws -> ImageHost {
+    func show(_ view: some View, _ photos: ContactPhotos?, _ icons: DomainIcons) throws -> ImageHost {
         let host = try ImageHost()
         host.window.rootViewController = UIHostingController(
             rootView: view.environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
@@ -361,11 +361,11 @@ final class RecipientAvatarTests {
         return try await draw(screen, until: accept)
     }
 
-    private func draw(_ host: ImageHost, until accept: (Pixels) -> Bool) async throws -> Pixels {
+    func draw(_ host: ImageHost, until accept: (Pixels) -> Bool) async throws -> Pixels {
         try await draw(host.window, until: accept)
     }
 
-    private func draw(_ view: UIView, until accept: (Pixels) -> Bool) async throws -> Pixels {
+    func draw(_ view: UIView, until accept: (Pixels) -> Bool) async throws -> Pixels {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
@@ -387,7 +387,7 @@ final class RecipientAvatarTests {
     }
 
     /// The bytes of `box`, in points.
-    private func pixels(_ image: UIImage, in box: CGRect) throws -> Data {
+    func pixels(_ image: UIImage, in box: CGRect) throws -> Data {
         let scaled = box.applying(CGAffineTransform(scaleX: image.scale, y: image.scale)).integral
         let part = try #require(image.cgImage?.cropping(to: scaled))
         return try #require(UIImage(cgImage: part).pngData())

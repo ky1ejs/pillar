@@ -16,7 +16,9 @@ struct HomePageFetchTests {
     }
 
     /// The icon of `shop.example`, whose page answers `reply`, and its other addresses an icon.
-    private func fetch(_ sites: RecordingSites) async throws -> Data? {
+    private func fetch(_ sites: RecordingSites) async throws -> Data? { try await fetchNamed(sites)?.data }
+
+    private func fetchNamed(_ sites: RecordingSites) async throws -> DomainIconFetcher.NamedIcon? {
         try await DomainIconFetcher(transport: sites, trackers: TrackerHosts(["click.shop.example"]))
             .iconNamedByHomePage(of: "shop.example", hasAnswered: true)
     }
@@ -146,7 +148,7 @@ struct HomePageFetchTests {
     // MARK: The icon
 
     @Test(arguments: [
-        ("i.png", icon), ("/i.png", icon), ("//shop.example/cdn/i.png?v=1&amp;width=32", "https://shop.example/cdn/i.png?v=1&width=32"),
+        ("i.png", icon), ("/i.png", icon), ("//shop.example/cdn/i.png?v=1&amp;width=320", "https://shop.example/cdn/i.png?v=1&width=320"),
         ("https://cdn.shop.example/i.png", "https://cdn.shop.example/i.png"), ("https://SHOP.example:443/i.png", icon),
         ("HTTPS://www.shop.example/i", "https://www.shop.example/i"), ("?icon", "https://shop.example/?icon"),
         ("https://other.example/@shop.example/i.png", nil), ("//cdn.example/i.png", nil), ("https://shop.example.other.example/i.png", nil),
@@ -310,6 +312,112 @@ struct HomePageFetchTests {
                 : .init(headers: ["Content-Type": "image/png"], chunks: [jpeg])
         }
         #expect(TestIcon.size(try await fetch(sites)) == "32x32")
+    }
+
+    // MARK: A larger size (decision 0179)
+
+    /// Only a width's or height's own digits change, and only of one under 180. Nil for an address that stays as it is.
+    @Test(arguments: [
+        ("/i.png?crop=center&height=32&v=1700000000&width=32", "/i.png?crop=center&height=180&v=1700000000&width=180"),
+        ("/i.png?width=32", "/i.png?width=180"), ("/i.png?w=16&h=16", "/i.png?w=180&h=180"), ("/i.png?h=179", "/i.png?h=180"),
+        ("/i.png?width=1", "/i.png?width=180"), ("/i.png?width=032", "/i.png?width=180"),
+        ("/i.png?width=32&width=64", "/i.png?width=180&width=180"),
+        // One of the two is large enough.
+        ("/i.png?width=32&height=200", "/i.png?width=180&height=200"),
+        // The rest is kept to the letter: order, empty parts, escapes and a second `?`.
+        ("/a%20b/i.png?&&u=a%26w=1&width=32&&x=%2f?&y", "/a%20b/i.png?&&u=a%26w=1&width=180&&x=%2f?&y"),
+        ("/w=32/width=32.png?w=32", "/w=32/width=32.png?w=180"),
+        ("/i.png", nil), ("/i.png?", nil), ("/i.png?v=32", nil), ("/width=32/h=32", nil),
+        ("/i.png?width=180", nil), ("/i.png?width=512&height=512", nil), ("/i.png?width=99999999999999999999999", nil),
+        ("/i.png?width=0", nil), ("/i.png?width=-32", nil), ("/i.png?width=+32", nil), ("/i.png?width=32.0", nil),
+        ("/i.png?width=32px", nil), ("/i.png?width=%33%32", nil), ("/i.png?width=\u{0663}\u{0662}", nil), ("/i.png?width=", nil),
+        ("/i.png?width", nil), ("/i.png?width=32=1", nil), ("/i.png?width=32,64", nil),
+        // Other names, which may mean something else.
+        ("/i.png?Width=32&W=32", nil), ("/i.png?size=32", nil), ("/i.png?s=32", nil), ("/i.png?maxwidth=32&line-height=32", nil),
+        ("/i.png?width%20=32", nil), ("/i.png?resize=32x32", nil), ("/i_32x32.png", nil),
+    ])
+    func aSmallSizeInTheAddressIsRaisedTo180(address: String, larger: String?) async throws {
+        let host = "https://shop.example", url = try #require(URL(string: host + address))
+        #expect(DomainIconFetcher.atLargerSize(url)?.absoluteString == larger.map { host + $0 })
+        // Then the requests, with a site that has no icon at either address.
+        let none = RecordingSites { $0.absoluteString == Self.page ? .page(Self.link(address.replacing("&", with: "&amp;"))) : .missing }
+        #expect(try await fetch(none) == nil)
+        #expect(none.urls == [Self.page] + (larger.map { [host + $0] } ?? []) + [url.absoluteString])
+    }
+
+    private static let small = "https://shop.example/i.png?height=32&width=32"
+    private static let large = "https://shop.example/i.png?height=180&width=180"
+
+    /// What the larger address gives is taken at once, whatever its size, and kept at no more than 120 pixels.
+    @Test(arguments: [(32, 32), (48, 48), (180, 120), (270, 120)])
+    func aPictureAtTheLargerAddressIsTheOnlyOneAskedFor(side: Int, kept: Int) async throws {
+        let sites = RecordingSites { $0.absoluteString == Self.page ? .page(Self.link(Self.small)) : .image(TestIcon.png(side, side)) }
+        let icon = try await fetchNamed(sites)
+        #expect(TestIcon.size(icon?.data) == "\(kept)x\(kept)")
+        #expect(icon?.largerSize == .settled)
+        #expect(sites.urls == [Self.page, Self.large])
+        #expect(sites.requests[1].allHTTPHeaderFields == [
+            "User-Agent": "Mozilla/5.0", "Accept": "image/*", "Accept-Encoding": "identity",
+        ])
+    }
+
+    /// Whatever keeps the larger address from giving a picture, the page's own is asked next. Its answer alone says whether the
+    /// icon can be had. The icon says whether the site has no larger one or gave no answer.
+    @Test(arguments: ["404", "403", "500", "text", "too small", "timed out", "elsewhere"], [true, false])
+    func thePagesOwnAddressIsAskedIfTheLargerGivesNoPicture(larger: String, hasIcon: Bool) async throws {
+        let sites = RecordingSites { url in
+            switch url.absoluteString {
+            case Self.page: return .page(Self.link(Self.small))
+            case Self.small: return hasIcon ? .image(TestIcon.png(32, 32)) : .missing
+            default:
+                switch larger {
+                case "text": return .image(Data("No such size".utf8))
+                case "too small": return .image(TestIcon.png(16, 16))
+                case "timed out": throw URLError(.timedOut)
+                case "elsewhere": return .redirect("https://other.example/i.png")
+                default: return RecordingSites.Reply(status: Int(larger) ?? 0)
+                }
+            }
+        }
+        let icon = try await fetchNamed(sites)
+        #expect(TestIcon.size(icon?.data) == (hasIcon ? "32x32" : nil))
+        #expect(icon.map { $0.largerSize == (["500", "timed out"].contains(larger) ? .unanswered : .refused) } ?? !hasIcon)
+        #expect(sites.urls == [Self.page, Self.large, Self.small])
+    }
+
+    @Test func anIconFailsOnlyIfThePagesOwnAddressDoes() async throws {
+        let sites = RecordingSites { url in
+            if url.absoluteString == Self.small { throw URLError(.timedOut) }
+            return url.absoluteString == Self.page ? .page(Self.link(Self.small)) : .missing
+        }
+        await #expect(throws: DomainIconFetcher.NoAnswer.namedIconFailed) { try await fetch(sites) }
+        #expect(sites.urls == [Self.page, Self.large, Self.small])
+
+        // The larger address of one icon is the next one's own.
+        let shared = RecordingSites { url in
+            if url.absoluteString == Self.large { throw URLError(.timedOut) }
+            return url.absoluteString == Self.page ? .page(Self.link(Self.small) + Self.link(Self.large)) : .missing
+        }
+        await #expect(throws: DomainIconFetcher.NoAnswer.namedIconFailed) { try await fetch(shared) }
+        #expect(shared.urls == [Self.page, Self.large, Self.small], "An address was asked for twice")
+    }
+
+    /// With no connection, there is no use in the second.
+    @Test func offlineEndsBothRequests() async throws {
+        let sites = RecordingSites { url in
+            guard url.absoluteString == Self.page else { throw URLError(.notConnectedToInternet) }
+            return .page(Self.link(Self.small))
+        }
+        await #expect(throws: DomainIconFetcher.NoAnswer.offline) { try await fetch(sites) }
+        #expect(sites.urls == [Self.page, Self.large])
+    }
+
+    /// Two icons that differ only in their size lead to one request for the larger, and still at most two icons are tried.
+    @Test func iconsThatDifferInSizeShareTheLargerRequest() async throws {
+        let html = [16, 32, 64].map { Self.link("/i.png?w=\($0)", "rel=icon sizes=\($0)x\($0)") }.joined()
+        let sites = RecordingSites { $0.absoluteString == Self.page ? .page(html) : .missing }
+        #expect(try await fetch(sites) == nil)
+        #expect(sites.urls == [Self.page] + [180, 64, 32].map { "https://shop.example/i.png?w=\($0)" })
     }
 
     // MARK: No answer

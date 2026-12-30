@@ -296,7 +296,14 @@ struct RecipientChipTests {
         #expect(list.entry == "cleo")
         #expect(list.text == "ada@example.com, bruno@example.com, cleo")
         #expect(RecipientList(text: "").text.isEmpty)
-        #expect(RecipientList(text: " , ").committed().chips.isEmpty)
-        #expect(list.committed().chips.map(\.text) == ["ada@example.com", "bruno@example.com", "cleo"])
+        #expect(committed(RecipientList(text: " , ")).chips.isEmpty)
+        #expect(committed(list).chips.map(\.text) == ["ada@example.com", "bruno@example.com", "cleo"])
+    }
+
+    /// `list` with its entry, if any, a chip.
+    private func committed(_ list: RecipientList) -> RecipientList {
+        var list = list
+        list.commit()
+        return list
     }
 }

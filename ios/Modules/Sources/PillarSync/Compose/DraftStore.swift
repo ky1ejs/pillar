@@ -3,7 +3,9 @@ import PillarStore
 import os
 
 /// The one mail being written, as compose keeps it on this iPhone: never in Gmail's Drafts (decision 0081). The
-/// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included.
+/// recipient fields are kept as typed, so a draft comes back exactly as it was left, invalid entries included: each
+/// field's text, and since PILLAR-297 its chips one by one beside it, since the text alone can't say where a chip with
+/// a space or a comma in it ends.
 public struct Draft: Codable, Equatable, Sendable {
     /// What a draft started as, other than a new mail (`ReplyRules`).
     public enum Kind: String, Codable, Sendable {
@@ -35,6 +37,18 @@ public struct Draft: Codable, Equatable, Sendable {
     public var to = ""
     public var cc = ""
     public var bcc = ""
+    /// Each recipient field's chips, in order, the entry being typed last: the text of `to`, `cc` and `bcc` as it was
+    /// split. Nil in a draft written before PILLAR-297, and in a reply or a `mailto:` link's mail, which only have the
+    /// text. A reader that doesn't know these keys skips them and reads the text.
+    public var toChips: [String]?
+    public var ccChips: [String]?
+    public var bccChips: [String]?
+    /// Where in `toChips`, `ccChips` and `bccChips` the entry still being typed is, nil when there is none (PILLAR-350):
+    /// it reopens as the field's entry, not a chip, so committing it runs the duplicate check. A reader that doesn't
+    /// know these keys reads every entry as a chip.
+    public var toEntryAt: Int?
+    public var ccEntryAt: Int?
+    public var bccEntryAt: Int?
     public var subject = ""
     public var body = ""
     /// A send of this draft may have reached Gmail: one is out, or was when the app was killed, or it ended with its
@@ -53,7 +67,8 @@ public struct Draft: Codable, Equatable, Sendable {
     public init(
         id: UUID, from: String? = nil, to: String = "", cc: String = "", bcc: String = "", subject: String = "",
         body: String = "", unconfirmed: Bool = false, kind: Kind? = nil, threading: Threading? = nil,
-        attachments: [DraftAttachment] = []
+        attachments: [DraftAttachment] = [], toChips: [String]? = nil, ccChips: [String]? = nil,
+        bccChips: [String]? = nil, toEntryAt: Int? = nil, ccEntryAt: Int? = nil, bccEntryAt: Int? = nil
     ) {
         self.id = id
         self.from = from
@@ -66,6 +81,12 @@ public struct Draft: Codable, Equatable, Sendable {
         self.kind = kind
         self.threading = threading
         self.attachments = attachments
+        self.toChips = toChips
+        self.ccChips = ccChips
+        self.bccChips = bccChips
+        self.toEntryAt = toEntryAt
+        self.ccEntryAt = ccEntryAt
+        self.bccEntryAt = bccEntryAt
     }
 
     /// Whether nothing has been written or attached in it. A From picked alone isn't worth keeping.
@@ -76,8 +97,8 @@ public struct Draft: Codable, Equatable, Sendable {
 }
 
 extension Draft {
-    /// Reads a draft file, one written before a field existed included: `kind`, `threading` and `attachments` may be
-    /// missing.
+    /// Reads a draft file, one written before a field existed included: `kind`, `threading`, `attachments`, the
+    /// chips and the entries' places may be missing.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -85,6 +106,12 @@ extension Draft {
         to = try container.decode(String.self, forKey: .to)
         cc = try container.decode(String.self, forKey: .cc)
         bcc = try container.decode(String.self, forKey: .bcc)
+        toChips = try container.decodeIfPresent([String].self, forKey: .toChips)
+        ccChips = try container.decodeIfPresent([String].self, forKey: .ccChips)
+        bccChips = try container.decodeIfPresent([String].self, forKey: .bccChips)
+        toEntryAt = try container.decodeIfPresent(Int.self, forKey: .toEntryAt)
+        ccEntryAt = try container.decodeIfPresent(Int.self, forKey: .ccEntryAt)
+        bccEntryAt = try container.decodeIfPresent(Int.self, forKey: .bccEntryAt)
         subject = try container.decode(String.self, forKey: .subject)
         body = try container.decode(String.self, forKey: .body)
         unconfirmed = try container.decode(Bool.self, forKey: .unconfirmed)
