@@ -408,7 +408,7 @@ struct CompanyLogoFileTests {
         "<radialGradient fr='0'><stop/></radialGradient>", "<linearGradient fill='red'><stop/></linearGradient>", "<linearGradient opacity='1'><stop/></linearGradient>",
         "<linearGradient gradientTransform='scale(0)'><stop/></linearGradient>", "<linearGradient gradientTransform='skewX(9)'><stop/></linearGradient>",
         "<linearGradient transform='scale(1)'><stop/></linearGradient>", "<linearGradient style='a'><stop/></linearGradient>", "<stop/>", "<g><stop/></g>",
-        "<linearGradient><stop offset='a'/></linearGradient>", "<linearGradient><stop offset='1px 2'/></linearGradient>", "<linearGradient><stop stop-color='a'/></linearGradient>",
+        "<linearGradient><stop offset='a'/></linearGradient>", "<linearGradient><stop offset='1px'/></linearGradient>", "<linearGradient><stop stop-color='a'/></linearGradient>",
         "<linearGradient><stop stop-color='url(#a)'/></linearGradient>", "<linearGradient><stop stop-color='none'/></linearGradient>", "<linearGradient><stop stop-color='currentColor'/></linearGradient>",
         "<linearGradient><stop stop-opacity='50%'/></linearGradient>", "<linearGradient><stop style='stop-color:red'/></linearGradient>", "<linearGradient><stop><stop/></stop></linearGradient>",
         "<linearGradient><stop/><animate/></linearGradient>", "<linearGradient><rect/></linearGradient>", "<linearGradient><linearGradient><stop/></linearGradient></linearGradient>",

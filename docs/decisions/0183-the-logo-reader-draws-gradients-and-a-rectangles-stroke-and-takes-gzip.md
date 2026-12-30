@@ -51,9 +51,9 @@ A gradient and a stroke count as lines because a row looks at each line once. So
 
 **What `URLSession` unpacks** before the app can count it isn't bounded by the app. A file of 1 GiB packed to 1 MB came as one piece of 16 MB, about what 16 KB unpack to at most, after which the app ended it. The process peaked at 45 MB, against 13 MB before.
 
-**Measured cost** (2026-12-30, an optimised build on the Mac Studio, load average 8 to 13). Of 21 hand-made files with gradients on many shapes, among many layers and many lines, the slowest took 0.29 seconds of processor time, against 0.30 for 0156's costliest file in the same runs, and 0.76 at background priority. Counted as 3,840 lines, a gradient made one file take 0.42 seconds, and 1.5 at background priority. No iPhone was measured.
+**Measured cost** (2026-12-30, an optimised build on the Mac Studio, load average 8 to 13). Of 22 hand-made files with gradients on many shapes, among many layers and many lines, the slowest took 0.29 seconds of processor time, against 0.30 for 0156's costliest file in the same runs, and 0.76 at background priority. Counted as 3,840 lines, a gradient made one file take 0.42 seconds, and 1.5 at background priority. No iPhone was measured.
 
-**How close the drawings are.** Compared with WebKit and with resvg on about 10,000 random files, away from edges and hard steps between colours, no part of a pixel's colour was off by more than 23 of 255, but for cases where one of the two is itself unlike SVG and the other agrees with the app:
+**How close the drawings are.** Compared with WebKit and with resvg on about 10,000 random files, away from edges and hard steps between colours, no part of a pixel's colour was off from both by more than 24 of 255, but for one file whose gradient repeats within less than a pixel. Where only one of the two differs by more, it is mostly for these reasons:
 
 - WebKit doesn't repeat or reflect a radial gradient, and draws nothing where a linear one has no length.
 - The resvg used doesn't take `gradientTransform` from another gradient, and draws those much smaller than a pixel wrong.

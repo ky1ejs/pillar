@@ -829,7 +829,7 @@ struct CompanyLogoFile {
                 steps += [.beginLayer] + shapes.map(Step.shape) + [.endLayer(opacity: element.opacity)]
                 open[open.count - 1].drawn += 1
             } else {
-                steps += shapes.map { .shape($0).faded(element.opacity) }
+                steps += shapes.map { element.opacity < 1 ? .shape($0).faded(element.opacity) : .shape($0) }
                 open[open.count - 1].drawn += shapes.count
             }
             return element
@@ -918,21 +918,19 @@ struct CompanyLogoFile {
 
         /// A stop no nearer the start than `least`, as SVG has it.
         private static func stop(_ attributes: [String: String], after least: Double) -> Gradient.Stop? {
-            guard let offset = length(attributes["offset"] ?? "0"), let color = color(attributes["stop-color"] ?? "black"),
+            guard let offset = length(attributes["offset"] ?? "0", units: [""]), let color = color(attributes["stop-color"] ?? "black"),
                   let opacity = opacity(attributes["stop-opacity"] ?? "1") else { return nil }
             return Gradient.Stop(offset: max(min(max(offset.value, 0), 1), least), color: Pixel(color, opacity))
         }
 
-        /// A number, also in `px`, or a percentage.
-        private static func length(_ text: String) -> Length? {
+        /// A number in one of `units`, or a percentage.
+        private static func length(_ text: String, units: [String] = ["", "px"]) -> Length? {
             var text = Characters(text)
             text.skipSpaces()
             guard let value = text.number() else { return nil }
-            return switch text.rest {
-            case "", "px": Length(value: value, isPart: false)
-            case "%": Length(value: value / 100, isPart: true)
-            default: nil
-            }
+            let unit = text.rest
+            if unit == "%" { return Length(value: value / 100, isPart: true) }
+            return units.contains(unit) ? Length(value: value, isPart: false) : nil
         }
 
         /// The bytes of the `id` that `url(#id)` names. Nil for any other way to write it, and for an `id` with a character that
