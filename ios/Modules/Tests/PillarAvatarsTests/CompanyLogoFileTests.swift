@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PillarAvatars
 
-/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135 and 0156).
+/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135, 0156 and 0180).
 @Suite(.timeLimit(.minutes(10)))
 struct CompanyLogoFileTests {
     private static let shape = "<rect width=\"100\" height=\"100\"/>"
@@ -169,6 +169,138 @@ struct CompanyLogoFileTests {
         }
     }
 
+    /// The root has a size and no `viewBox`, which means a `viewBox` of that size from 0, 0.
+    @Test(arguments: [("50", "50"), ("50px", " 50 "), ("200", "100"), ("0.5", "5e1")])
+    func aSizeStandsInForAMissingViewBox(width: String, height: String) throws {
+        func drawing(_ viewBox: String?, _ root: String) throws -> [UInt8] {
+            let shapes = "<rect width='.4' height='30' fill='red'/><circle cx='20' cy='20' r='15'/>"
+            let image = try #require(Self.image(TestLogo.file(shapes, viewBox: viewBox, root: root)))
+            return try Self.pixels(allColors: true) { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        let size = "width='\(width)' height='\(height)'", plain = [width, height].map { $0.replacing("px", with: "") }
+        let expected = try drawing("0 0 \(plain[0]) \(plain[1])", "")
+        #expect(try drawing(nil, size) == expected)
+        #expect(try drawing(nil, size + " x='9' y='9'") == expected, "The root's place on a page counts for nothing")
+        #expect(try drawing("0 0 100 100", size) != expected, "A viewBox comes first")
+    }
+
+    @Test(arguments: [
+        "", "width='50'", "height='50'", "width='0' height='50'", "width='50' height='0'", "width='-50' height='50'",
+        "width='100%' height='100%'", "width='50mm' height='50mm'", "width='50' height='5em'", "width='auto' height='50'",
+        "width='' height='50'", "width='50 50' height='50'", "width='1e999' height='50'", "width='nan' height='50'",
+        "width='1e-320' height='1e-320'", "width='50' height='50' viewBox=''", "width='50' height='50' viewBox='0 0 0 50'",
+    ])
+    func aSizeThatIsNotTwoPlainLengthsIsNoViewBox(root: String) {
+        #expect(CompanyLogoFile(TestLogo.file("<rect width='9' height='9'/>", viewBox: nil, root: root)) == nil)
+    }
+
+    /// Whatever such an attribute says, also where any other would refuse the file, and on every element taken.
+    @Test func dataAttributesAreIgnored() throws {
+        let data = "data-name='Size \u{2013} 1' data-a.b='url(https://logo.example/a.svg)' data-='&lt;script>'"
+        let body = "<title \(data)>a</title><desc \(data)/><defs \(data)><clipPath id='a' \(data)><rect width='50' height='50' \(data)/>"
+            + "</clipPath></defs><g clip-path='url(#a)' \(data)><path d='M0 0h9v9z' \(data)/><polygon points='0 0 9 9 0 9' \(data)/>"
+            + "<circle r='50' \(data)/><ellipse rx='50' ry='20' \(data)/></g>"
+        func drawing(_ body: String, _ root: String) throws -> [UInt8] {
+            let image = try #require(Self.image(TestLogo.file(body, root: root)))
+            return try Self.pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        #expect(try drawing(body, data) == drawing(body.replacing(data, with: ""), ""))
+        for near in ["data='a'", "dataname='a'", "Data-name='a'", "xdata-name='a'"] {
+            #expect(CompanyLogoFile(TestLogo.file("<g \(near)/>" + Self.shape)) == nil, "\(near)")
+        }
+    }
+
+    // MARK: Clips
+
+    /// Each with points of the drawing it paints and points it leaves white. The square `a` is the top left quarter.
+    private static let clips: [(name: String, body: String, painted: [(Int, Int)], white: [(Int, Int)])] = [
+        ("over the whole canvas", "<clipPath id='b'><path d='M0 0h100v100H0z'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(0, 0), (119, 0), (0, 119), (119, 119), (60, 60)], []),
+        ("cuts a shape", "<g clip-path='url(#a)'>\(shape)</g>", [(0, 0), (59, 59)], [(60, 30), (30, 60), (90, 90)]),
+        ("on the shape itself", "<rect clip-path='url(#a)' width='100' height='100'/>", [(59, 59)], [(60, 30), (30, 60)]),
+        ("not on what comes after", "<g clip-path='url(#a)'/><rect y='50' width='100' height='50'/>", [(90, 90)], [(30, 30)]),
+        ("defined after its use", "<g clip-path='url(#z)'>\(shape)</g><clipPath id='z'><rect width='50' height='50'/></clipPath>",
+         [(59, 59)], [(60, 30), (30, 60)]),
+        ("in a group that is moved and scaled", "<g transform='translate(50 50) scale(.5)'><g clip-path='url(#a)'>\(shape)</g></g>",
+         [(61, 61), (88, 88)], [(58, 58), (92, 70), (70, 92)]),
+        ("with the element's own transform", "<g transform='translate(50 50)' clip-path='url(#a)'>\(shape)</g>",
+         [(61, 61), (118, 118)], [(58, 90), (30, 30)]),
+        ("in a group that is turned", "<g transform='rotate(45 50 50)'><g clip-path='url(#a)'>\(shape)</g></g>",
+         [(60, 57), (60, 5), (30, 25), (90, 25)], [(60, 63), (20, 50), (100, 50)]),
+        ("defined in a group that is moved, which doesn't move it",
+         "<g transform='translate(50 50)'><clipPath id='b'><rect width='50' height='50'/></clipPath></g><g clip-path='url(#b)'>\(shape)</g>",
+         [(5, 5), (59, 59)], [(60, 30), (90, 90)]),
+        ("its rectangle moved", "<clipPath id='b'><rect transform='translate(50)' width='50' height='50'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(61, 30), (118, 58)], [(58, 30), (90, 61)]),
+        ("one in another", "<clipPath id='b'><rect x='25' y='25' width='75' height='75'/></clipPath><g clip-path='url(#a)'><g clip-path='url(#b)'>\(shape)</g></g>",
+         [(31, 31), (58, 58)], [(28, 45), (45, 28), (62, 45), (90, 90)]),
+        ("two that don't meet", "<clipPath id='b'><rect x='60' width='40' height='99'/></clipPath><rect y='90' width='100' height='10'/>"
+            + "<g clip-path='url(#a)'><g clip-path='url(#b)'>\(shape)</g></g>", [(60, 115)], [(30, 30), (90, 30), (65, 30)]),
+        ("in a faded group with one shape", "<rect width='50' height='100'/><g opacity='.999' clip-path='url(#a)'><rect width='100' height='100' fill='black'/></g>",
+         [(30, 30), (30, 90)], [(90, 30), (90, 90)]),
+        ("a polygon, wound the other way", "<clipPath id='b' clipPathUnits='userSpaceOnUse'><title>a</title><polygon points='0,0 0,50 50,50 50,0'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(59, 59)], [(60, 30), (30, 60)]),
+        ("whatever its rectangle's paint", "<clipPath id='b'><rect fill='none' opacity='0' width='50' height='50'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(59, 59)], [(60, 30), (30, 60)]),
+        ("lines that add up with rounding", "<clipPath id='b'><path d='m.1 .1h49.7v49.7h-49.7v-49.7z'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(30, 30)], [(61, 30), (30, 61)]),
+    ]
+
+    @Test(arguments: clips.indices)
+    func aClipCutsWhatIsInIt(index: Int) throws {
+        let (name, body, painted, white) = Self.clips[index]
+        let image = try #require(
+            Self.image(TestLogo.file("<defs><clipPath id='a'><rect width='50' height='50'/></clipPath></defs>" + body)), "\(name)")
+        for (x, y) in painted { #expect(try Self.color(image, x, y) == "000000", "\(name) at \(x), \(y)") }
+        for (x, y) in white { #expect(try Self.color(image, x, y) == "ffffff", "\(name) at \(x), \(y)") }
+    }
+
+    /// A clip over the whole canvas changes no pixel, faded groups and edges among them, wherever the `viewBox` is.
+    @Test func aClipOverTheWholeCanvasChangesNothing() throws {
+        let shapes = "<g opacity='.6'><circle cx='40' cy='2030' r='28.3' fill='red'/><path d='M1 1990L77 2080 3 2071z'/></g>"
+        func drawing(_ body: String) throws -> [UInt8] {
+            let image = try #require(Self.image(TestLogo.file(body, viewBox: "-3.7 1990.1 83.3 91.7")))
+            return try Self.pixels(allColors: true) { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        let clip = "<clipPath id='a'><path d='M-3.7 1990.1h83.3v91.7h-83.3z'/></clipPath>"
+        let cut = try drawing(clip + "<g clip-path='url(#a)'>\(shapes)</g>")
+        #expect(try cut == drawing(shapes))
+    }
+
+    /// A clip that isn't one rectangle, or a reference that names no such clip.
+    @Test(arguments: [
+        // Missing, itself, a ring, not a clip, two of the same name, or named another way
+        "<g clip-path='url(#b)'/>", "<clipPath id='b' clip-path='url(#b)'>\(shape)</clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect clip-path='url(#b)' width='9' height='9'/></clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect clip-path='url(#c)' width='9' height='9'/></clipPath><clipPath id='c'><rect clip-path='url(#b)' width='9' height='9'/></clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect id='c' width='9' height='9'/></clipPath><g clip-path='url(#c)'/>", "<g id='b' clip-path='url(#b)'/>",
+        "<clipPath id='a'>\(shape)</clipPath><g clip-path='url(#a)'/>", "<g id='a'/><g clip-path='url(#a)'/>",
+        "<g clip-path='url(#A)'/>", "<g clip-path='url( #a )'/>", "<g clip-path='url(\"#a\")'/>", "<g clip-path='url(#a) '/>", "<g clip-path='url(#a'/>",
+        "<g clip-path='url(#)'/>", "<g clip-path='URL(#a)'/>", "<g clip-path='#a'/>", "<g clip-path=''/>", "<g clip-path='none'/>",
+        "<g clip-path='url(#a) url(#a)'/>", "<g clip-path='url(a.svg#a)'/>", "<g clip-path='url(https://logo.example/a.svg#a)'/>",
+        "<g clip-path='inset(0)'/>", "<g clip-path='url(#%61)'/>", "<g clip-path='url(#\u{E9})'/>", "<title clip-path='url(#a)'>a</title>",
+        "<defs clip-path='url(#a)'/>",
+        // In the clip
+        "<clipPath id='b'/>", "<clipPath id='b'><title>a</title></clipPath>", "<clipPath id='b'>\(shape)\(shape)</clipPath>",
+        "<clipPath id='b'><g>\(shape)</g></clipPath>", "<clipPath id='b'><clipPath>\(shape)</clipPath></clipPath>",
+        "<clipPath id='b'><use href='#a'/></clipPath>", "<clipPath id='b'><circle r='9'/></clipPath>", "<clipPath id='b'><circle r='.001'/></clipPath>",
+        "<clipPath id='b'><rect/></clipPath>", "<clipPath id='b'><rect width='9'/></clipPath>", "<clipPath id='b'><path d=''/></clipPath>",
+        "<clipPath id='b'><path d='M0 0h9v9z'/></clipPath>", "<clipPath id='b'><path d='M0 0h9v9H1z'/></clipPath>",
+        "<clipPath id='b'><path d='M0 0h9v9H0zM20 20h9v9h-9z'/></clipPath>", "<clipPath id='b'><path d='M0 0L9 9H0L9 0z'/></clipPath>",
+        "<clipPath id='b'><path d='M0 0h4h5v9H0z'/></clipPath>", "<clipPath id='b'><path d='M0 0C1 0 8 0 9 0V9H0z'/></clipPath>",
+        "<clipPath id='b' clipPathUnits='objectBoundingBox'>\(shape)</clipPath>", "<clipPath id='b' transform='scale(2)'>\(shape)</clipPath>",
+        "<clipPath id='b' opacity='1'>\(shape)</clipPath>", "<clipPath id='b'><script/></clipPath>",
+        // Too far away once it is placed
+        "<clipPath id='b'><rect width='1000' height='1000'/></clipPath><g transform='scale(100)' clip-path='url(#b)'/>",
+        "<g transform='translate(1e8)' clip-path='url(#a)'/>",
+    ])
+    func aClipThatIsNotOneRectangleInTheFileRefusesIt(body: String) {
+        let start = "<defs><clipPath id='a'>\(Self.shape)</clipPath></defs><g clip-path='url(#a)'>\(Self.shape)</g>"
+        #expect(CompanyLogoFile(TestLogo.file(start)) != nil)
+        #expect(CompanyLogoFile(TestLogo.file(start + body)) == nil)
+        #expect(CompanyLogoFile(TestLogo.file(body + start)) == nil, "Before the rest")
+    }
+
     /// Whatever size a file claims, the drawing is 120 pixels a side, with the `viewBox` whole and in its middle.
     @Test func theDrawingIsAlwaysOneSize() throws {
         for size in ["", "width='1' height='1'", "width='100000' height='100000'", "width='9' height='90000'"] {
@@ -259,6 +391,12 @@ struct CompanyLogoFileTests {
         "<g transform='scale(.3 1.2)'><circle cx='150' cy='40' r='38'/><polygon transform='rotate(-20)' points='100,60 200,90 120,130' fill='red'/></g>",
         "<g opacity='.6'><rect x='10' y='10' width='60' height='60' fill='red'/><circle cx='60' cy='60' r='30' fill='blue'/></g>"
             + "<ellipse cx='30' cy='70' rx='25' ry='15' fill='lime' fill-opacity='.3'/>",
+        // Clips in groups that are turned and slanted, one within another, and one turned itself. The transforms are on groups
+        // of their own: with both on one element the system leaves the clip where it was, and SVG has it move.
+        "<defs><clipPath id='a'><rect x='20' y='15' width='50' height='60'/></clipPath>"
+            + "<clipPath id='b'><path transform='rotate(30 50 50)' d='M30 30h45v40h-45z'/></clipPath></defs>"
+            + "<g transform='rotate(20 50 50)'><g clip-path='url(#a)'><circle cx='50' cy='50' r='45' fill='teal'/>"
+            + "<g transform='matrix(1 .2 .4 1 -10 -5)'><g clip-path='url(#b)'><rect width='100' height='100' fill='red'/></g></g></g></g>",
     ])
     func aDrawingIsTheSystemsOwn(rule: String, body: String) throws {
         let file = TestLogo.file(body, root: "fill-rule='\(rule)'")
@@ -363,7 +501,7 @@ struct CompanyLogoFileTests {
         "<rect onload='a()'/>", "<g onclick='a()'/>", "<g href='#a'/>", "<g xlink:href='https://logo.example/'/>",
         "<g style='fill:#fff'/>", "<g stroke='#fff'/>", "<g filter='a'/>",
         "<g clip-path='a'/>", "<g mask='a'/>", "<g xml:base='https://logo.example/'/>", "<g xmlns='http://www.w3.org/1999/xhtml'/>",
-        "<g xmlns:a='http://www.w3.org/1999/xhtml'/>", "<g data-a='a'/>", "<rect rx='9'/>", "<path points='0,0'/>",
+        "<g xmlns:a='http://www.w3.org/1999/xhtml'/>", "<rect rx='9'/>", "<path points='0,0'/>",
         "<title fill='#fff'>a</title>", "<defs fill='#fff'/>", "<g ID='a'/>",
         "<circle rx='9'/>", "<circle r='-1'/>", "<circle r='50%'/>", "<circle r='1e999'/>", "<circle r='1e5'/>", "<ellipse r='9'/>",
         "<ellipse rx='9'/>", "<ellipse ry='9'/>", "<ellipse rx='9' ry='-1'/>", "<ellipse rx='9' ry='auto'/>", "<circle><g/></circle>",
@@ -657,13 +795,14 @@ struct CompanyLogoFileTests {
         }
     }
 
-    /// One of each thing the limit is checked at: 9 elements, 3 transforms, and 11 commands and 3 points.
+    /// One of each thing the limit is checked at: 12 elements, 3 transforms, 11 commands and 3 points, and a clip's use.
     private static let checked = TestLogo.file(
         "<g opacity='.5' transform='translate(1) scale(1) rotate(0)'>" + shape
             + "<path d='M0 0H90V90L0 90 5 80Q9 9 9 0T9 9C1 1 2 2 9 0S2 2 9 0A5 5 0 0 1 0 0z'/></g>"
-            + "<polygon points='0 0 9 0 9 9'/><circle r='9'/><ellipse rx='9' ry='5'/><title>a</title><defs/>")
+            + "<polygon points='0 0 9 0 9 9'/><circle r='9'/><ellipse rx='9' ry='5'/><title>a</title>"
+            + "<defs><clipPath id='a'>" + shape + "</clipPath></defs><g clip-path='url(#a)'/>")
 
-    private static let readingChecks = 9 + 3 + 11 + 3
+    private static let readingChecks = 12 + 3 + 11 + 3 + 1
     /// One before each row of the canvas, 4 for each of the drawing's, and one at the end.
     private static let drawingChecks = CompanyLogoFile.side * 4 + 1
 
@@ -741,6 +880,27 @@ struct CompanyLogoFileTests {
             ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
         ]
         try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-faded.txt")
+    }
+
+    /// The same for clips and attributes that are ignored.
+    @Test func theCostliestClippedFilesDoLittleBetweenTwoChecks() throws {
+        func times(_ count: Int, _ text: String) -> String { String(repeating: text, count: count) }
+        let shape = Self.shape
+        let clip = "<clipPath id='a'><rect width='100' height='100'/></clipPath>"
+        let faint = "<rect width='100' height='100' opacity='.01' clip-path='url(#a)'/>"
+        let nested = times(29, "<g opacity='.9' clip-path='url(#a)'>" + faint) + faint + times(29, "</g>")
+        let marks = times(3_800, "\u{345}\u{35D}\u{35C}\u{315}\u{301}\u{316}\u{321}\u{334}"), id = times(30_000, "a")
+        let files = [
+            ("a clip on each shape", clip + times(1_700, faint)), ("clips in clips under layers", clip + times(33, nested)),
+            ("the most lines under clips", clip + Self.farCurves(CompanyLogoFile.lineLimit / 128 - 130) + times(33, nested)),
+            ("turned clips", clip + times(990, "<g transform='rotate(1)' clip-path='url(#a)'>\(shape)</g>")),
+            ("clips on nothing", clip + times(1_990, "<g clip-path='url(#a)'/>")),
+            ("a long name", clip.replacing("'a'", with: "'\(id)'") + "<g clip-path='url(#\(id))'>\(shape)</g>"),
+            ("data attributes", "<g " + (0..<9_000).map { "data-\($0)=''" }.joined(separator: " ") + ">\(shape)</g>"),
+            ("marks in a data attribute", "<g data-a='\(marks)'>\(shape)</g>"), ("marks in a clip-path", "<g clip-path='url(#\(marks))'/>"),
+            ("marks in names of clips", "<clipPath id='\(marks)'>\(shape)</clipPath>\(shape)"),
+        ]
+        try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-clipped.txt")
     }
 
     /// The time a plain loop takes to put `count` pixels on others, as the end of a layer does: the slowest work counted.
