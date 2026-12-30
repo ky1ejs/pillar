@@ -29,7 +29,7 @@ VIEWS=(
   ios/Modules/Sources/PillarUI/Resources/Assets.xcassets
   ios/Modules/Sources/PillarUI/Theme.swift
   ios/Pillar/Compose/ComposeView.swift
-  ios/Pillar/Compose/RecipientChipField.swift
+  ios/Modules/Sources/ComposeFeature/RecipientChipField.swift
   ios/Pillar/Mail/InboxView.swift
   ios/Modules/Sources/MailFeature/InboxRow.swift
   ios/Modules/Sources/MailFeature/SearchResultsView.swift

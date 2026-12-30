@@ -1,4 +1,3 @@
-import ComposeFeature
 import PillarUI
 import SwiftUI
 
@@ -8,7 +7,7 @@ import SwiftUI
 /// (`ComposeModel.chipLabel(_:)`); one that isn't an address shows its text as typed, in the error style. A tap
 /// selects a chip and a second edits it; VoiceOver reads its address as its value and has a Remove action on it.
 /// Every chip is mail in a bug report's screenshot (`redactedMail()`).
-struct RecipientChipField<Entry: View>: View {
+public struct RecipientChipField<Entry: View>: View {
     let model: ComposeModel
     let field: ComposeModel.Field
     /// The field's name, such as "To", for the chips' identifiers.
@@ -20,12 +19,23 @@ struct RecipientChipField<Entry: View>: View {
     /// At accessibility sizes a chip's label wraps onto more lines rather than cutting the address.
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    public init(
+        model: ComposeModel, field: ComposeModel.Field, name: String, tap: @escaping (RecipientChip.ID) -> Void,
+        @ViewBuilder entry: @escaping () -> Entry
+    ) {
+        self.model = model
+        self.field = field
+        self.name = name
+        self.tap = tap
+        self.entry = entry
+    }
+
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
         static func chip(_ field: String, _ index: Int) -> String { "compose-\(field)-chip-\(index)" }
     }
 
-    var body: some View {
+    public var body: some View {
         let list = model.list(field)
         RecipientFlow(spacing: 6) {
             ForEach(Array(list.chips.prefix(list.entryIndex).enumerated()), id: \.element.id) { index, chip in

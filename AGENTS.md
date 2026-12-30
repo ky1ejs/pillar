@@ -15,7 +15,7 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go, an iPhone app a
   - `PillarAuth` is sign-in.
   - `PillarAuthLive` is Google's SDK and the Keychain, which only app targets link.
   - `MailFeature` is the models behind the inbox, a thread, search and snoozed mail, and the mail views both apps show as they are: the inbox row, the search results and the conversation's menu. Swipes and the rest of what a finger does stay in the iPhone app.
-  - `ComposeFeature` is the models behind compose, a reply, a forward and a `mailto:` link.
+  - `ComposeFeature` is the models behind compose, a reply, a forward and a `mailto:` link, and the compose views both apps show as they are: the recipient chips, the suggestions under them and an attachment's preview. `ComposeView` and the text entry's UIKit stay in the iPhone app.
   - `PillarUI` is the brand both apps share (`Theme`, the pillar box mark, the splash, the wordmark) with its own asset catalogue, and the seam for blacking out mail in bug report screenshots (`redactedMail()`, `mailIsCovered`). It imports SwiftUI only; the iPhone app installs the Bugger half.
 - `scripts/`: scripts that CI and agents both run. `scripts/engineering/` holds the repo checks.
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
