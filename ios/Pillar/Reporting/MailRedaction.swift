@@ -4,10 +4,51 @@ import SwiftUI
 import UIKit
 
 extension MailRedactor {
-    /// The mark Bugger paints black in a bug report's screenshot (`buggerRedacted()`). Bugger 2.1.0 paints every marked
-    /// view that is in a window, without checking what covers it: `redactedMail()` and `mailIsCovered`, in `PillarUI`,
-    /// hold the mark back while a sheet covers the mail.
-    static let bugger = MailRedactor { AnyView(Color.clear.buggerRedacted()) }
+    /// The mark Bugger paints black in a bug report's screenshot. Bugger 2.1.0 paints every marked view that is in a
+    /// window, without checking what covers it: `redactedMail()` and `mailIsCovered`, in `PillarUI`, hold the mark back
+    /// while a sheet covers the mail.
+    static let bugger = MailRedactor { AnyView(BuggerMark()) }
+}
+
+/// Bugger's own mark (`buggerRedacted()`), except that it also covers mail UIKit is moving.
+private struct BuggerMark: UIViewRepresentable {
+    func makeUIView(context: Context) -> MarkView {
+        let view = MarkView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        BuggerScreenCapture.redact(view)
+        return view
+    }
+
+    func updateUIView(_ view: MarkView, context: Context) {}
+
+    static func dismantleUIView(_ view: MarkView, coordinator: ()) {
+        BuggerScreenCapture.unredact(view)
+    }
+
+    /// Bugger asks a marked view for its place with `convert(_:to:)`, and UIKit answers with where its animation ends.
+    /// A sheet sliding away or a thread being popped would be painted black past the screen's edge, with its mail still
+    /// showing on the screen. So while it moves, this view answers with its whole way: from the window's edge behind it
+    /// to where it is going. Not only from where it shows now: the shot can hold a frame a little older than that.
+    final class MarkView: UIView {
+        override func convert(_ rect: CGRect, to view: UIView?) -> CGRect {
+            let end = super.convert(rect, to: view)
+            guard let target = view ?? window, let shownLayer = layer.presentation(),
+                  let shownTarget = target.layer.presentation() else { return end }
+            let now = shownLayer.convert(rect, to: shownTarget)
+            let bounds = target.bounds
+            // Each edge on its own, so a view that grows or shrinks is covered too. A tenth of a point is rounding.
+            func low(_ now: CGFloat, _ end: CGFloat, _ limit: CGFloat) -> CGFloat {
+                now < end - 0.1 ? min(now, limit) : end
+            }
+            func high(_ now: CGFloat, _ end: CGFloat, _ limit: CGFloat) -> CGFloat {
+                now > end + 0.1 ? max(now, limit) : end
+            }
+            let x = low(now.minX, end.minX, bounds.minX), y = low(now.minY, end.minY, bounds.minY)
+            return CGRect(x: x, y: y, width: high(now.maxX, end.maxX, bounds.maxX) - x,
+                          height: high(now.maxY, end.maxY, bounds.maxY) - y)
+        }
+    }
 }
 
 /// Stops the app at launch if no mail redaction is installed: without one, every view of mail would show in a bug
