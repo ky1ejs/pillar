@@ -38,7 +38,10 @@ struct ComposeViewTests {
         // Filled, then closed with the control.
         try screen.tap(ComposeView.ID.copyFields)
         try await screen.until("the tap puts the cursor in Cc") { screen.cursor == ComposeView.ID.cc }
-        try await screen.type("cleo@example.com, dev@example.com")
+        // One address, then the next: one insert holding both is read twice by the field and refuses the first as a
+        // repeat, a notice that now keeps Cc open (PILLAR-297).
+        try await screen.type("cleo@example.com,")
+        try await screen.type("dev@example.com")
         try screen.tap(ComposeView.ID.copyFields)
         try await screen.until("the control closes Cc and Bcc and reads Cc 2") {
             !screen.shows(ComposeView.ID.cc) && !screen.shows(ComposeView.ID.bcc)
