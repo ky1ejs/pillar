@@ -24,7 +24,7 @@
 ## The icons already kept, once
 
 - **Which.** An icon that an earlier version took from a home page and that is under 120 pixels on its longer side. The migration marks those from a page in `homePage.largerIconTries`. The size is only in the file, so the app reads that when the lookup starts, and asks nothing for a large one.
-- **When.** At the company's next lookup: the first sync with its verified mail in the inbox, or the next open of its mail. It asks for the home page and then the icon. It asks for no logo and neither usual path. A company that shows a logo isn't asked.
+- **When.** At the company's next lookup: the first sync with its verified mail in the inbox, or the next open of its mail. It asks for the home page and then the icon. It asks for neither usual path, and for no logo unless that is due (0180), which then comes first. A company that shows a logo isn't asked.
 - **What replaces it.** Only a picture with more pixels. The old one shows until that is on disk. Whatever else comes, it stays.
 - **Once.** Any answer ends it. If there is none, because the network or the site failed, the app was left (0170) or the mail that led to the lookup was archived meanwhile, it is made again at the next lookup a day or more later, three times in all.
 

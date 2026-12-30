@@ -217,13 +217,13 @@ public final class DomainIcons {
         guard await isOnline(), await mayStartInboxLookup(), !Task.isCancelled else { return false }
         let date = now(), start = await absences
         do {
-            if try await lookForLargerIcon(
-                of: company.mainDomain, for: .inInbox(messageID: company.messageID, asksAgainUpTo: .distantPast), at: date,
-                generation: generation) { return false }
-            guard let time = try store.claimInboxLookup(
+            let time = try store.claimInboxLookup(
                 company.mainDomain, forInboxMessage: company.messageID, forLogos: logoRecords != nil, at: date)
-            else { return false }
-            let cause = Cause.inInbox(messageID: company.messageID, asksAgainUpTo: time)
+            let cause = Cause.inInbox(messageID: company.messageID, asksAgainUpTo: time ?? .distantPast)
+            guard time != nil else {
+                _ = try await lookForLargerIcon(of: company.mainDomain, for: cause, at: date, generation: generation)
+                return false
+            }
             var logo = try await logo(of: company.mainDomain, for: cause, at: date, generation: generation)
             switch logo {
             case .found: return true
@@ -231,6 +231,8 @@ public final class DomainIcons {
             case .none, .noRecord, .unknown: break
             }
             guard cache.generation == generation, !Task.isCancelled else { return false }
+            // It has an icon, and only its logo was due (decision 0180), which would show in the icon's place.
+            if try await lookForLargerIcon(of: company.mainDomain, for: cause, at: date, generation: generation) { return false }
             var level = try await level(at: company.mainDomain, for: cause, claimedAt: date, generation: generation)
             if case .answered(let result, let isNew) = level {
                 if isNew { try await siteAnswered(company.mainDomain, settling: &logo, since: start) }

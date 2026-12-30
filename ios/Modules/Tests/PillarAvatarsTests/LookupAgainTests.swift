@@ -757,13 +757,13 @@ struct LookupAgainTests {
     private nonisolated static let large = "https://shop.example/i.png?height=180&width=180"
 
     /// The store of a company whose icon came from its home page, with that icon kept at `side` pixels.
-    private func fixtureWithIconFromAPage(side: Int) async throws -> Fixture {
+    private func fixtureWithIconFromAPage(side: Int, newest: String = Schema.logosReadAgain) async throws -> Fixture {
         let store = try await storeFromMain("""
             INSERT INTO companyLogo (domain, askedAt, hasLogo) VALUES ('shop.example', AGO, 0);
             INSERT INTO iconHost (host, askedAt, result) VALUES ('shop.example', AGO, 'icon');
             INSERT INTO homePage (domain, askedAt, result) VALUES ('shop.example', AGO, 'icon');
             INSERT INTO inboxLookup (domain, askedAt, tries) VALUES ('shop.example', AGO, 1);
-            """, newest: Schema.logosReadAgain)
+            """, newest: newest)
         let fixture = try Fixture(store: store)
         try await fixture.keep(TestIcon.png(side, side))
         fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
@@ -793,6 +793,18 @@ struct LookupAgainTests {
         try await fixture.sync(days: 60, openingEvery: 7)
         #expect(fixture.asked.isEmpty)
         #expect(await side(fixture) == 120, "It isn't kept")
+    }
+
+    /// From a store without 0180 either, one lookup asks for the logo and then the larger icon, unless there is a logo now.
+    @Test(arguments: [true, false])
+    func aRefusedLogoComesBeforeALargerIcon(hasLogo: Bool) async throws {
+        let fixture = try await fixtureWithIconFromAPage(side: 32, newest: Schema.lookupsAgain)
+        defer { fixture.remove() }
+        if hasLogo { fixture.answer(Self.logo) { .image(TestLogo.square) } }
+        fixture.answer(Self.large) { .image(TestIcon.png(180, 180)) }
+        try await fixture.sync()
+        try await fixture.sync(days: 60)
+        #expect(fixture.asked == [Self.record, Self.logo] + (hasLogo ? [] : [Self.page, Self.large]))
     }
 
     /// Whatever else comes of the lookup, the icon stays. An answer ends it. With none, it is made on three days at most.
