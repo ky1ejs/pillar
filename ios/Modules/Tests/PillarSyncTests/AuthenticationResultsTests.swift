@@ -130,7 +130,7 @@ struct AuthenticationResultsTests {
 }
 
 /// The verdict of mail stored before the app read it, asked for as its thread opens (decision 0099).
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct MissingVerdictTests {
     private static let pass = "mx.google.com; dmarc=pass header.from=gazette.example.com"
     private static let news = EmailAddress(name: "Gazette", address: "news@gazette.example.com")

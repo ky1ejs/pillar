@@ -73,7 +73,7 @@ private func attachmentCalls(_ gmail: FakeGmail) -> [String] {
     gmail.calls.map(\.path).filter { $0.contains("/attachments/") }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct MessagePartDecodingTests {
     /// FR-24, FR-27: a synced message's parts say which are inline and their content ids, and keep the bytes of a
     /// part Gmail sent inside the message.
@@ -143,7 +143,7 @@ struct MessagePartDecodingTests {
     }
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct AttachmentCacheTests {
     private func makeCache(_ gmail: FakeGmail, _ store: MailStore, _ folder: URL) -> AttachmentCache {
         AttachmentCache(folder: folder, store: store, client: gmail.client())

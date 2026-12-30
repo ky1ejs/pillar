@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PillarSync
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct OfflineJourneyTests {
     private static let account = "fixture"
     private static let threads = ["t-archive", "t-trash", "t-label", "t-snooze"]

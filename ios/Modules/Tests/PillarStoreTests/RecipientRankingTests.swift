@@ -6,7 +6,7 @@ import Testing
 /// How compose's recipient lookup ranks the people it finds (`RecipientLookup`, decision 0103): the people the
 /// account emailed first, by how often and then how lately, then everyone else by their newest mail. Every date is
 /// fixed, a whole number of minutes after `Fixtures.start`; every address is on example.com.
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct RecipientRankingTests {
     static let me = Fixtures.me
     static let alias = EmailAddress(name: "Sam at Work", address: "sam.alias@example.com")

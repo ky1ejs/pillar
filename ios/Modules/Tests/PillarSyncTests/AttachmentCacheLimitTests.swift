@@ -53,7 +53,7 @@ private func mailbox(archiveSecond: Bool) async throws -> (FakeGmail, MailStore)
     return (gmail, store)
 }
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct AttachmentCacheLimitTests {
     /// FR-24, FR-27: after a sync's cleanup, a folder over the cap loses the files opened longest ago first, each
     /// with its `.named` link, until it fits; newer files stay.

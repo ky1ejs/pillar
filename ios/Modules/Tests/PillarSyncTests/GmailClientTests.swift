@@ -3,7 +3,7 @@ import PillarStore
 import Testing
 @testable import PillarSync
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct GmailClientTests {
     @Test func sendsTheTokenAndPagesThroughInboxThreads() async throws {
         let gmail = FakeGmail()

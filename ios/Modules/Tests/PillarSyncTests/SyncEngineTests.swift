@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PillarSync
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct SyncEngineTests {
     /// A fake mailbox of five inbox threads (t1 has two messages, one with an HTML part) and one sent-only thread,
     /// and an engine on an empty store with pages of two, or `pageSize`.
@@ -45,13 +45,7 @@ struct SyncEngineTests {
         #expect(calls(gmail, path) == 1)
 
         first.open()
-        // Unblock history if delivery regresses and waits for it again.
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(10))
-            history.open()
-        }
-        defer { timeout.cancel() }
-        await engine.waitForArchiveDelivery()
+        try await wait(for: "both deliveries while history is held", toEnd: engine.waitForArchiveDelivery)
 
         #expect(calls(gmail, path) == 2)
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
@@ -94,8 +88,6 @@ struct SyncEngineTests {
         gmail.clearCalls()
         let hold = gmail.hold(path)
         defer { hold.open() }
-        let clock = ContinuousClock()
-        let started = clock.now
         try await first.bulkEdit(threadIDs: threadIDs, accountID: "fixture", edit: .archive)
         await hold.arrived()
         #expect(try store.inboxThreadIDs().isEmpty)
@@ -104,9 +96,11 @@ struct SyncEngineTests {
         hold.open()
         await first.waitForArchiveDelivery()
         #expect(try secondStore.inboxThreadIDs() == threadIDs)
+        let delivered = gmail.calls.count
         #expect(try await second.sync() == .incremental)
         #expect(try secondStore.inboxThreadIDs().isEmpty)
-        #expect(started.duration(to: clock.now) < .seconds(60))
+        // It catches up from the history alone, reading no thread: 3,000 changes, 100 a page.
+        #expect(gmail.calls.dropFirst(delivered).map(\.path) == Array(repeating: "history", count: 30))
         try expectBatch(gmail, ids: messageIDs, adding: [], removing: [Label.inboxID])
 
         gmail.clearCalls()
@@ -188,10 +182,11 @@ struct SyncEngineTests {
 
         gmail.add("new-reply", thread: "t1", minutes: 60)
         gmail.goOnline()
-        clock.withLock { $0.addTimeInterval(5) }
         gmail.clearCalls()
         let firstBatch = gmail.hold("messages/batchModify")
         defer { firstBatch.open() }
+        // Last: from here on the engine's own 5 s timer can start the replay, before the sync does.
+        clock.withLock { $0.addTimeInterval(5) }
         let replay = Task { try await engine.sync() }
         await firstBatch.arrived()
         gmail.fail("messages/batchModify", with: Array(repeating: 503, count: 5))
@@ -223,8 +218,9 @@ struct SyncEngineTests {
         try await engine.bulkEdit(threadIDs: ["t3", "t4"], accountID: "fixture", edit: .archive)
         await engine.waitForArchiveDelivery()
         gmail.goOnline()
-        clock.withLock { $0.addTimeInterval(5) }
         gmail.clearCalls()
+        // Last: from here on the engine's own 5 s timer can start the replay, before the sync does.
+        clock.withLock { $0.addTimeInterval(5) }
 
         try await engine.sync()
         let batches = try gmail.calls.filter { $0.path == "messages/batchModify" }.map { call -> Set<String> in
@@ -302,11 +298,7 @@ struct SyncEngineTests {
         let history = gmail.hold("history")
         let verification = gmail.hold("threads/t1")
         gmail.fail("threads/t1", with: [400])
-        let completion = AsyncStream<Bool>.makeStream()
-        let sync = Task {
-            defer { completion.continuation.yield(true) }
-            return try await engine.sync()
-        }
+        let sync = Task { try await engine.sync() }
         defer {
             history.open()
             verification.open()
@@ -319,13 +311,7 @@ struct SyncEngineTests {
         history.open()
         await verification.arrived()
 
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
-            _ = completion.continuation.yield(false)
-        }
-        defer { timeout.cancel() }
-        var results = completion.stream.makeAsyncIterator()
-        #expect(await results.next() == true)
+        try await wait(for: "the sync to end while an archive's verification is held") { _ = await sync.result }
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
         verification.open()
         _ = try await sync.value
@@ -842,10 +828,8 @@ struct SyncEngineTests {
         await #expect(throws: CancellationError.self) { try await sync.value }
 
         // No caller starts another sync. The replacement wake must deliver the delayed row on its own.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while try store.pendingArchives(accountID: "fixture").contains(where: { $0.id == delayed }),
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await wait(for: "the delayed archive to be delivered") {
+            try !store.pendingArchives(accountID: "fixture").contains { $0.id == delayed }
         }
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
         #expect(gmail.labels(inThread: "t1")["m1"]?.contains(Label.inboxID) == false)

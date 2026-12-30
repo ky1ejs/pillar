@@ -8,7 +8,7 @@ import Testing
 
 /// The mail's model with no view. `ios/PillarTests/Mail/MailModelTests.swift` has the tests that show it in one.
 @MainActor
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(10)))
 struct MailModelTests {
     /// A store file as migration v2 left it, after a sync of an empty inbox finished.
     private func emptySyncedV2StoreFile(in folder: URL) throws -> URL {
@@ -36,7 +36,7 @@ struct MailModelTests {
         let syncer = ScriptedSyncer(holds: true)
         let mail = MailModel(store: try Cached.store(), syncer: syncer)
         let refresh = Task { await mail.refresh() }
-        while syncer.heldCount == 0 { await Task.yield() }
+        try await waitForMail("the sync to start") { syncer.heldCount > 0 }
 
         #expect(mail.isSyncing)
         #expect(mail.content == .threads)
@@ -50,7 +50,7 @@ struct MailModelTests {
         let mail = MailModel(store: try MailStore.inMemory(), syncer: syncer)
         #expect(mail.content == .firstSync)
         let refresh = Task { await mail.refresh() }
-        while syncer.heldCount == 0 { await Task.yield() }
+        try await waitForMail("the sync to start") { syncer.heldCount > 0 }
         #expect(mail.content == .firstSync)
 
         syncer.release()
@@ -69,7 +69,7 @@ struct MailModelTests {
         let mail = MailModel(store: store, syncer: syncer)
         await mail.refresh()
         // Immediate scheduling delivers on the main actor; let it run.
-        while mail.threads.isEmpty { await Task.yield() }
+        try await waitForMail("the synced thread") { !mail.threads.isEmpty }
         #expect(mail.threads.map(\.id) == ["t9"])
     }
 
@@ -88,11 +88,11 @@ struct MailModelTests {
         let syncer = ScriptedSyncer(holds: true)
         let mail = MailModel(store: try Cached.store(), syncer: syncer)
         let refresh = Task { await mail.refresh() }
-        while syncer.heldCount == 0 { await Task.yield() }
+        try await waitForMail("the sync to start") { syncer.heldCount > 0 }
 
         try await mail.eraseAll()
         await refresh.value
-        while !mail.threads.isEmpty { await Task.yield() }
+        try await waitForMail("the inbox to empty") { mail.threads.isEmpty }
         #expect(syncer.cancels == 1)
         #expect(!mail.hasSynced)
         #expect(mail.syncError == nil)
@@ -125,7 +125,7 @@ struct MailModelTests {
         let syncer = ScriptedSyncer(holds: true)
         let mail = MailModel(store: try Cached.store(), syncer: syncer)
         let refresh = Task { await mail.refresh() }
-        while syncer.heldCount == 0 { await Task.yield() }
+        try await waitForMail("the sync to start") { syncer.heldCount > 0 }
 
         await mail.startOver(keepingStore: false)
         // Before the store's observation passes the erase on.

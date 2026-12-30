@@ -1,5 +1,8 @@
 import ComposeFeature
 import PhotosUI
+#if DEBUG
+import PillarRoot
+#endif
 import PillarStore
 import PillarUI
 import SwiftUI

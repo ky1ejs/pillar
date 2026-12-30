@@ -4,6 +4,7 @@ import MailFeature
 import PillarAuth
 import PillarAvatars
 import PillarContacts
+import PillarRoot
 import PillarStore
 import PillarSync
 import SwiftUI
@@ -248,9 +249,7 @@ final class AvatarSourcesTests {
         let mail = MailModel(
             store: store, syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(), sender: FakeMailSender(),
             drafts: .temporary(), contacts: contacts, domainIcons: icons)
-        let auth = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
-            onSignOut: { try await mail.eraseAll() })
+        let auth = AuthModel.withKeptSession(onSignOut: { try await mail.eraseAll() })
         await auth.start()
         let root = RootView(auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail))
         let screen = try Screen(root.installsMailRedaction())
@@ -547,14 +546,12 @@ extension MailModelTests {
             }
         }
         let mail = AppEnvironment.mail(
-            storeURL: folder.appending(path: "Mail.sqlite"),
+            in: folder,
             client: GmailClient(
                 tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.avatars)),
             accountID: { "sam" },
-            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
-            iconFetcher: DomainIconFetcher(transport: sites), isOnline: { true })
-        let auth = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: {})
+            iconFetcher: DomainIconFetcher(transport: sites))
+        let auth = AuthModel.withKeptSession(onSignOut: {})
         await auth.start()
         let phase = Phase()
         let screen = try Screen(PhasedRoot(phase: phase, auth: auth, mail: mail, composeOpener: ComposeOpener(mail: mail)), colors: ["icon": TestIcon.color])
@@ -591,13 +588,11 @@ extension MailModelTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         // As `makeMail` calls it for the fake-data mode, but for the folder.
         let mail = AppEnvironment.mail(
-            storeURL: folder.appending(path: "Mail.sqlite"),
+            in: folder,
             client: GmailClient(
                 tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.companyLogo)),
             accountID: { "sam" },
-            attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
-            iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: [])), logoRecords: FakeCompanyLogos(),
-            isOnline: { true })
+            iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: [])), logoRecords: FakeCompanyLogos())
         let opener = ComposeOpener(mail: mail)
         await mail.refresh()
         let asked = FakeDomainIconTransport.requests.count

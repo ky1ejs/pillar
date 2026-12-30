@@ -2,6 +2,7 @@ import ComposeFeature
 import Foundation
 import GRDB
 import MailFeature
+import PillarRoot
 import PillarStore
 import PillarSync
 import Testing
@@ -179,9 +180,7 @@ extension MailModelTests {
         let client = GmailClient(
             tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
         // SQLite cannot open a directory as its database. Exercise the same builder as Release.
-        let mail = AppEnvironment.mail(
-            storeURL: fixture.folder, client: client, attachmentsFolder: fixture.folder.appending(path: "Attachments"),
-            draftURL: fixture.folder.appending(path: "Draft.json"))
+        let mail = AppEnvironment.mail(in: fixture.folder, storeURL: fixture.folder, client: client)
         #expect(mail.store.isUnavailableFallback)
         try mail.store.replaceSendAs(ComposeFixture.store().sendableAddresses())
         let compose = ComposeOpener(mail: mail).compose(nil)
