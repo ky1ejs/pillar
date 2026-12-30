@@ -1084,14 +1084,6 @@ final class ComposeTests: XCTestCase {
          "As Photos, beside it in the attachment bar"),
     ]
 
-    /// The issues excepted only when the audit names no element at all (`issue.element` is nil), in the Write states.
-    private static let writeIssuesWithNoElement: [(type: XCUIAccessibilityAuditType, description: String,
-                                                   reason: String)] = [
-        (.elementDetection, "Potentially inaccessible text",
-         "Intermittent, in about half the runs, light and dark together. Not caused by the To summary's chevron: it "
-             + "came alike in 7 runs on three layouts of it. PILLAR-301 will find the text and fix it"),
-    ]
-
     /// One "Text clipped" with no element, excepted once per audit, only in these states and only on the iPhone Duo
     /// (its simulator's model identifier), where it comes once in each.
     private static let duoClipWithNoElement = (
@@ -1115,9 +1107,6 @@ final class ComposeTests: XCTestCase {
                     $0.type == issue.auditType && $0.element == name && $0.description == issue.compactDescription
                         && $0.states.contains(state)
                 }
-                || (issue.element == nil && state.hasPrefix("write-") && Self.writeIssuesWithNoElement.contains {
-                    $0.type == issue.auditType && $0.description == issue.compactDescription
-                })
             let duoClip = !listed && issue.element == nil && Self.duoClipWithNoElement.onDevice
                 && Self.duoClipWithNoElement.states.contains(state) && issue.auditType == Self.duoClipWithNoElement.type
                 && issue.compactDescription == Self.duoClipWithNoElement.description

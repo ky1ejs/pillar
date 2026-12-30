@@ -975,7 +975,7 @@ struct MailWebPageTests {
     func aMailLaidOutByTheViewsHeightSettles(html: String) async throws {
         let host = try Host()
         defer { host.close() }
-        // A new page, not a shared one (decision 0182): the count of heights is from a page's first load.
+        // A new page, not a shared one (decision 0183): the count of heights is from a page's first load.
         let page = MailWebPage(open: { _ in })
         let heights = Heights()
         page.onHeight = { height in
@@ -1091,7 +1091,7 @@ struct MailWebPageTests {
     func aMailWithItsOwnViewportFitsAndSettles(viewport: String, wide: Bool) async throws {
         let host = try Host()
         defer { host.close() }
-        // A new page, not a shared one (decision 0182): the count of heights is from a page's first load.
+        // A new page, not a shared one (decision 0183): the count of heights is from a page's first load.
         let page = MailWebPage(open: { _ in })
         let heights = Heights()
         page.onHeight = { height in
@@ -1295,7 +1295,7 @@ struct MailWebPageTests {
         defer { host.close() }
         // This test, `aMailThatKeepsEndingTheProcessStopsLoadingAgain`, `aLongOpenMailRegainsItsReloadBudget`,
         // `reopeningTheThreadResetsTheReloadCount` and `aReloadIssuesNewTokens` end a page's content process: each has a
-        // new page, not a shared one (decision 0182).
+        // new page, not a shared one (decision 0183).
         let page = MailWebPage(open: { _ in })
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p><img src='http://127.0.0.1:\(listener.port)/pixel.png'>")
@@ -1459,7 +1459,7 @@ struct MailWebPageTests {
 
     fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
 
-    /// The kinds of page the suite's tests share (decision 0182): `MailWebPage(open: { _ in })`, and the same with
+    /// The kinds of page the suite's tests share (decision 0183): `MailWebPage(open: { _ in })`, and the same with
     /// `trackers: TrackerHosts([])`.
     enum SharedPage { case plain, noTrackers }
 
@@ -1839,7 +1839,7 @@ extension MailWebPageTests {
     }
     #endif
 
-    /// Decision 0182: a shared page that a test left in a bad state comes to the next test as a new page would. The test
+    /// Decision 0183: a shared page that a test left in a bad state comes to the next test as a new page would. The test
     /// leaves it zoomed out on a wide mail in a narrow view, with a load still under way on an image that never answers,
     /// the image check off, a cookie in its data store, a mark in its document, a reader's zoom and scroll, and each
     /// callback set to record an issue if it is called again. Taken again, it is the same page with none of that left,

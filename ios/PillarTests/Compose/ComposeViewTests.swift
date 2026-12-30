@@ -46,6 +46,21 @@ struct ComposeViewTests {
         }
     }
 
+    /// One insert of two addresses, as text replacement, a QuickType suggestion or dictation puts in, gives Cc both
+    /// and says nothing: the field's text binding reports it twice, and the second report refused the first address as
+    /// "already in Cc" (PILLAR-297).
+    @Test func oneInsertOfTwoAddressesMakesTwoChipsAndNoNotice() async throws {
+        let screen = try await ComposeScreen.newMail()
+        defer { screen.close() }
+        try screen.tap(ComposeView.ID.copyFields)
+        try await screen.until("the tap puts the cursor in Cc") { screen.cursor == ComposeView.ID.cc }
+        try await screen.type("cleo@example.com, dev@example.com")
+        let cc = screen.model.list(.cc)
+        #expect((cc.chips.map(\.text) + [cc.entry]).filter { !$0.isEmpty } == ["cleo@example.com", "dev@example.com"])
+        #expect(screen.model.notice == nil, "One insert was read twice")
+        #expect(screen.text(of: ComposeView.ID.cc) == screen.model.list(.cc).entry)
+    }
+
     /// The Cc/Bcc control closes the rows while the cursor is in a Bcc with an entry that isn't an address: the cursor
     /// stays, and the row stays with it as the entry is corrected, until the cursor leaves. Was the UI test
     /// `testABccWithTheCursorStaysWhenTheControlClosesTheRows`.
