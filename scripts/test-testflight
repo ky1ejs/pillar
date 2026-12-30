@@ -498,6 +498,15 @@ echo '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Distribution: Example
 echo '  2) 89ABCDEF0123456789ABCDEF0123456789ABCDEF "3rd Party Mac Developer Installer: Example Person (TEAM123456)"' >>"$FAKE/identities"
 [ -f "$FAKE/no-profile" ] && { echo "[!] No matching provisioning profiles found"; exit 1; }
 cp "$FAKE/profile" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/11111111-aaaa.provisionprofile"
+# A match that has installed the profile and takes 1 s to stop on TERM, as one that is cleaning up after itself does. Every
+# stand-in that stops like this lists its processes in hanging-all, and the file hanging, which the test waits for, last.
+# It waits in a loop: a plain wait would end when TERM ends the sleep under it, before its own trap runs.
+if [ -f "$FAKE/slow-match" ]; then
+  trap 'touch "$FAKE/stopping"; sleep 1; exit 143' TERM
+  echo $$ >>"$FAKE/hanging-all"
+  echo $$ >"$FAKE/hanging"
+  while :; do sleep 0.05; done
+fi
 [ -f "$FAKE/match-fails-last" ] && exit 1
 exit 0
 EOF
@@ -531,6 +540,26 @@ if [ "$action" = archive ]; then
   cp "$FAKE/signed" "$app/Contents/entitlements"
   [ -f "$FAKE/broken-signature" ] && touch "$app/Contents/broken"
   [ -f "$FAKE/another-session" ] && echo "$FAKE/another.keychain-db" >>"$FAKE/search-list"
+  # An xcodebuild that takes 2 s to stop on TERM, and writes to the archive as it stops, and one that ignores TERM, as
+  # do the processes under it.
+  if [ -f "$FAKE/slow-archive" ]; then
+    trap 'sleep 2; mkdir -p "$archive"; echo late >"$archive/late"; exit 143' TERM
+    echo $$ >>"$FAKE/hanging-all"
+    echo $$ >"$FAKE/hanging"
+    while :; do sleep 0.05; done
+  fi
+  if [ -f "$FAKE/ignores-term-archive" ]; then
+    # Also a child that ends on TERM and leaves its own child, which ignores TERM, to process 1: only a tree read before
+    # the first signal finds that one.
+    ( (trap '' TERM; exec sleep 300) & echo $! >"$FAKE/orphan.pid"; wait ) &
+    echo $! >>"$FAKE/hanging-all"
+    trap '' TERM
+    while [ ! -s "$FAKE/orphan.pid" ]; do sleep 0.05; done
+    cat "$FAKE/orphan.pid" >>"$FAKE/hanging-all"
+    echo $$ >>"$FAKE/hanging-all"
+    echo $$ >"$FAKE/hanging"
+    while :; do sleep 0.05; done
+  fi
   [ -f "$FAKE/hang-in-archive" ] && { echo $$ >"$FAKE/hanging"; exec sleep 300; }
   [ -f "$FAKE/archive-fails" ] && exit 65
 else
@@ -617,7 +646,7 @@ mac_reset() {
   reset_run
   rm -rf "$mac_work" "$mac_profiles"
   mkdir -p "$mac_profiles"
-  rm -f "$FAKE"/{identities,uploaded,hanging,hang-in-*,no-*,package-*,altool-*,icns-small,car-small,signed-in-package,broken-signature,another-session,match-fails-last,export-makes-nothing}
+  rm -f "$FAKE"/{identities,uploaded,hanging,hanging-all,orphan.pid,stopping,hang-in-*,slow-*,ignores-term-*,no-*,package-*,altool-*,icns-small,car-small,signed-in-package,broken-signature,another-session,match-fails-last,export-makes-nothing}
   cp "$ROOT/ios/PillarMac/PillarMac.entitlements" "$committed"
   make_profile "$FAKE/profile" "$mac_name" "$ids$(groups 'TEAM123456.*')"
   plist "$ids$sandbox$network" >"$FAKE/signed"
@@ -877,7 +906,7 @@ pass "the Mac upload leaves a profile and a keychain that aren't its own"
 # background process ignores.
 start_mac() {
   mac_reset
-  touch "$FAKE/hang-in-$1"
+  touch "$FAKE/${2:-hang-in-$1}"
   perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$script" upload mac >"$tmp/mac.out" 2>&1 &
   running=$!
   local _
@@ -900,6 +929,60 @@ done
 start_mac archive; stop_mac INT 130; mac_cleaned "an interrupted Mac upload"
 start_mac archive; stop_mac HUP 129; mac_cleaned "a Mac upload that lost its terminal"
 pass "a Mac upload stopped by a signal in match, the archive or the upload cleans up"
+
+# Commands that don't stop at once, or at all (PILLAR-377). The run must clean up only after every process it started
+# is gone, and end the ones that ignore TERM after 5 s. The stand-ins list their processes in hanging-all.
+# alive PID: running, not just waiting to be collected.
+alive() {
+  local found state
+  found=$(ps -o pid= -p "$1" 2>/dev/null) || true
+  [ -n "${found// /}" ] || return 1
+  state=$(ps -o stat= -p "$1" 2>/dev/null) || true
+  state=${state// /}
+  [ "${state#Z}" = "$state" ]
+}
+# none_left WHAT: no process of the stand-in is running; any that is gets ended, so a failure leaves nothing behind.
+none_left() {
+  local pid left=""
+  for pid in $(tr '\n' ' ' <"$FAKE/hanging-all"); do
+    if alive "$pid"; then left="$left $pid"; kill -KILL "$pid" 2>/dev/null || true; fi
+  done
+  [ -z "$left" ] || fail "$1: still running after the upload exited:$left"
+}
+# stop_slow WHAT SIGNAL...: sends the signals, the second only once the stand-in has begun to stop, so while the run
+# cleans up; and expects the status of the first signal, and nothing left.
+stop_slow() {
+  local what=$1 status=0 want
+  shift
+  case "$1" in HUP) want=129 ;; INT) want=130 ;; *) want=143 ;; esac
+  kill "-$1" "$running"
+  if [ $# -gt 1 ]; then
+    local _
+    for _ in $(seq 500); do [ ! -e "$FAKE/stopping" ] || break; sleep 0.02; done
+    [ -e "$FAKE/stopping" ] || fail "$what: the command never began to stop: $(cat "$tmp/mac.out")"
+    shift
+    kill "-$1" "$running"
+  fi
+  wait "$running" || status=$?
+  [ "$status" = "$want" ] || fail "$what: the Mac upload exited $status, not $want"
+  none_left "$what"
+}
+
+# match takes 1 s to stop after it installed the profile, and the run gets a second signal while it waits.
+start_mac match slow-match
+[ -f "$mac_profiles/11111111-aaaa.provisionprofile" ] || fail "the slow match installed no profile"
+stop_slow "a Mac upload stopped in a match that takes 1 s" TERM TERM
+mac_cleaned "a Mac upload stopped in a match that takes 1 s"
+# xcodebuild takes 2 s to stop and writes to the archive as it does.
+start_mac archive slow-archive
+stop_slow "a Mac upload stopped in an archive that takes 2 s" TERM
+mac_cleaned "a Mac upload stopped in an archive that takes 2 s"
+# xcodebuild ignores TERM, and so do some of what it started; another of its children ends on TERM and leaves one
+# that ignores it behind, which process 1 adopts. All are ended by force, after 5 s.
+start_mac archive ignores-term-archive
+stop_slow "a Mac upload stopped in an archive that ignores TERM" INT
+mac_cleaned "a Mac upload stopped in an archive that ignores TERM"
+pass "a Mac upload stopped by a signal waits for what it started, and ends what ignores TERM after 5 s"
 
 start_mac archive
 if "$script" upload mac 2>"$tmp/second.err"; then fail "a second Mac upload ran beside the first"; fi
