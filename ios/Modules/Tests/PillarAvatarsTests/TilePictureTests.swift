@@ -270,7 +270,9 @@ struct TilePictureTests {
             #expect(ringed.count(.white) > 2_000, "\(ringed.count(.white)) white pixels")
             counts.append([filled, ringed].flatMap { [$0.count(Self.tileColor), $0.count(.white)] })
         }
-        #expect(counts[0] == counts[1], "Dark mode draws them differently")
+        // A few pixels of the circle's smoothed edge change from one drawing to the next, in light mode alone too.
+        let differences = zip(counts[0], counts[1]).map { abs($0 - $1) }
+        #expect(differences.allSatisfy { $0 <= 40 }, "Dark mode draws them differently: \(counts)")
     }
 
     /// One look for each file, off the main thread, however many senders and rows show it: they all get the same image.

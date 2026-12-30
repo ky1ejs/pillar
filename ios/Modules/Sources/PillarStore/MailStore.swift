@@ -1458,7 +1458,8 @@ public final class MailStore: Sendable {
     private func claimLargerIcon(
         of mainDomain: String, whereExists reason: String, _ arguments: StatementArguments
     ) throws -> Bool {
-        guard !isUnavailableFallback else { return false }
+        // Read first: most companies have none to look for, and each lookup and walk asks this.
+        guard !isUnavailableFallback, try reader.read({ try Self.mayHaveLargerIcon($0, mainDomain) }) else { return false }
         return try writer.write { db in
             guard try Self.mayHaveLargerIcon(db, mainDomain) else { return false }
             try db.execute(sql: """

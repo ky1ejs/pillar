@@ -292,11 +292,17 @@ public final class DomainIcons {
         }
     }
 
-    nonisolated private func claimLargerIcon(of mainDomain: String, for cause: Cause) throws -> Bool {
+    /// Off the main thread, though what calls it is on it.
+    nonisolated private func claimLargerIcon(of mainDomain: String, for cause: Cause) async throws -> Bool {
         switch cause {
         case .opened(let domain): try store.claimLargerIcon(of: mainDomain, forMailFrom: domain)
         case .inInbox(let messageID, _): try store.claimLargerIcon(of: mainDomain, forInboxMessage: messageID)
         }
+    }
+
+    /// The same, once such a lookup is over.
+    nonisolated private func endLargerIconLookup(of mainDomain: String) async throws {
+        try store.endLargerIconLookup(of: mainDomain)
     }
 
     nonisolated private func claimHomePage(
@@ -524,11 +530,12 @@ public final class DomainIcons {
     /// Asks the home page of `mainDomain` again, if its icon came from there before the app asked for a larger size, is smaller
     /// than an avatar needs, and hasn't been looked for since (decision 0179). Only a larger one takes its place, and tells the
     /// avatars on screen. Whatever else comes of it, the icon stays and no answer is noted. Returns whether the store allowed
-    /// it. A lookup that ends as the app loses its connection or is left can be made again, twice at most.
+    /// it. A lookup that ends as the app loses its connection or is left, or as the mail that led to it is archived, can be made
+    /// again, twice at most.
     private func lookForLargerIcon(of mainDomain: String, for cause: Cause, generation: Int) async throws -> Bool {
-        guard !largerIconLookups.contains(mainDomain), try claimLargerIcon(of: mainDomain, for: cause) else { return false }
-        largerIconLookups.insert(mainDomain)
+        guard largerIconLookups.insert(mainDomain).inserted else { return false }
         defer { largerIconLookups.remove(mainDomain) }
+        guard try await claimLargerIcon(of: mainDomain, for: cause) else { return false }
         let start = absences, file = Self.fileURL(mainDomain)
         if let kept = await cache.knownDimensions(for: [file], generation: generation)[file],
            max(kept.width, kept.height) < DomainIconImage.keptSide {
@@ -543,13 +550,15 @@ public final class DomainIcons {
                 }
             } catch DomainIconFetcher.NoAnswer.offline {
                 return true
+            } catch is CancellationError {
+                return true
             } catch {
                 try Task.checkCancellation()
                 log(error)
                 guard !mayHaveBeenSuspended(since: start) else { return true }
             }
         }
-        try store.endLargerIconLookup(of: mainDomain)
+        try await endLargerIconLookup(of: mainDomain)
         return true
     }
 
@@ -733,7 +742,8 @@ public final class DomainIcons {
         guard sharedMailboxes?.contains(domain) == false else { return nil }
         let generation = cache.generation
         for find in [iconHost(for:), mainDomainWithIcon(for:)] {
-            guard let host = await find(domain), let image = await icon(at: host, generation: generation) else { continue }
+            guard let host = await find(domain), let image = await icon(at: host, generation: generation),
+                  cache.generation == generation else { continue }
             shownHosts[domain] = host
             return image
         }

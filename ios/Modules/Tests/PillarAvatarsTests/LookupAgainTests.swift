@@ -33,6 +33,8 @@ struct LookupAgainTests {
         private let folder = FileManager.default.temporaryDirectory.appending(path: "LookupAgainTests-\(UUID().uuidString)")
         /// Whether the phone has a connection.
         let isOnline = Mutex(true)
+        /// The clock that times how long the app is away.
+        private let awayClock = Mutex(ContinuousClock.now)
         private let clock = Mutex(start), log = Mutex<[(day: Int, asked: String)]>([])
         private let answers: Mutex<[String: @Sendable () async throws -> Reply]>
         private(set) var icons: DomainIcons!
@@ -60,6 +62,7 @@ struct LookupAgainTests {
                     return URL(string: logo)
                 },
                 folder: folder.appending(path: "DomainIcons", directoryHint: .isDirectory),
+                instant: { [self] in awayClock.withLock { $0 } },
                 isOnline: { [self] in isOnline.withLock { $0 } },
                 now: { [self] in clock.withLock { $0 } })
             icons.isActive = true
@@ -91,6 +94,7 @@ struct LookupAgainTests {
         func days(_ asked: String) -> [Int] { log.withLock { $0.filter { $0.asked == asked }.map(\.day) } }
         func forget() { log.withLock { $0 = [] } }
 
+        func passInUse(_ duration: Duration) { awayClock.withLock { $0 += duration } }
         func pass(days: Double) { clock.withLock { $0 += days * 86_400 } }
 
         /// Syncs twice a day for `days` days from now, each time with the app launched again. With `interval`, mail is opened
@@ -831,6 +835,37 @@ struct LookupAgainTests {
         try await fixture.sync(days: 10)
         #expect(fixture.asked == [Self.page, Self.large, Self.page, Self.large, Self.page, Self.large])
         #expect(await side(fixture) == 32)
+    }
+
+    /// Nor is one that ends as its mail is archived, or as the app is away long enough for the system to suspend it (decision
+    /// 0170).
+    @Test(arguments: ["archived", "left"])
+    func aLookupForALargerIconThatLosesItsReasonIsMadeAgain(why: String) async throws {
+        let fixture = try await fixtureWithIconFromAPage(side: 32)
+        defer { fixture.remove() }
+        fixture.answer(Self.large) { throw URLError(.networkConnectionLost) }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        fixture.answer(Self.page) {
+            for await _ in gate { break }
+            if why == "left" { throw URLError(.networkConnectionLost) }
+            return .page("<link rel=icon href='/i.png?height=32&amp;width=32'>")
+        }
+        fixture.icons.inboxChanged()
+        try await wait("the page's request") { fixture.asked == [Self.page] }
+        if why == "archived" { try fixture.add("news.shop.example", labels: []) } else {
+            fixture.icons.isActive = false
+            fixture.passInUse(.seconds(6))
+        }
+        release.finish()
+        try await fixture.end()
+        #expect(fixture.asked == [Self.page])
+
+        if why == "archived" { try fixture.add("news.shop.example") } else { fixture.icons.isActive = true }
+        fixture.answer(Self.page) { .page("<link rel=icon href='/i.png?height=32&amp;width=32'>") }
+        fixture.answer(Self.large) { .image(TestIcon.png(180, 180)) }
+        try await fixture.sync()
+        #expect(fixture.asked == [Self.page, Self.page, Self.large])
+        #expect(await side(fixture) == 120)
     }
 
     /// No other company with a picture is asked: one whose icon came from a usual path or is as large as the avatar needs, one
