@@ -473,6 +473,14 @@ final class ComposeTests: XCTestCase {
             // The bar's width inside its margins, from Cancel's start to Send's end. The sheet can be narrower than
             // the window, so the window is no measure of it.
             let bar = send.frame.maxX - cancel.frame.minX
+            // PILLAR-342: the attachment bar over the keyboard keeps to the sheet's column, the message end marker's
+            // width. At the largest size its line was once wider than the iPhone Duo's sheet, and its text clipped.
+            let attachmentBar = element(app, "compose-attachment-bar").frame
+            let column = element(app, "compose-message-end").frame
+            XCTAssertGreaterThanOrEqual(attachmentBar.minX, column.minX - 0.5,
+                                        "The attachment bar \(attachmentBar) starts before the sheet \(column) at \(size)")
+            XCTAssertLessThanOrEqual(attachmentBar.maxX, column.maxX + 0.5,
+                                     "The attachment bar \(attachmentBar) ends past the sheet \(column) at \(size)")
             if size.contains("Accessibility") {
                 // PILLAR-213: beside the buttons the address had room for one character (`s… ⌄`). It is on its own
                 // line under Cancel and Send instead, across most of the bar, so its start and its domain's end show.
@@ -1100,8 +1108,12 @@ final class ComposeTests: XCTestCase {
     private static let duoClipWithNoElement = (
         type: XCUIAccessibilityAuditType.textClipped, description: "Text clipped", states: ["write-light", "write-dark"],
         onDevice: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4",
-        reason: "Only with the keyboard up: the subject wraps since PILLAR-333, and the keyboard-down audit, which "
-            + "names what it finds clipped, finds nothing; what is clipped here is unknown. PILLAR-342 finds the text")
+        reason: "The attachment bar over the keyboard, from the audit's prediction of larger sizes (PILLAR-342). "
+            + "At the default size the bar's line, with Attach Test File, which only the fake-data mode has, nearly "
+            + "fills the Duo's 374 pt sheet, and the audit finds it clipped at the sizes it predicts. Removing Hide "
+            + "Keyboard, Attach Test File or the bar each clears it, as does the cursor in the subject, where the bar "
+            + "isn't shown; the form's scroll after the audit doesn't cause it. Launched at XXXL and at the largest "
+            + "accessibility size, where the bar is laid out at that size, the audit finds nothing")
 
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
     /// `auditExceptions` doesn't list.

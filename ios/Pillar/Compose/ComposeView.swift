@@ -528,9 +528,13 @@ struct ComposeView: View {
         .accessibilityIdentifier(ID.attachmentBar)
     }
 
-    /// The attachment bar's line of controls.
+    /// The attachment bar's line of controls. At accessibility text sizes its gaps and margins are narrower: at the
+    /// largest, with the keyboard up, the icons, the gaps and margins of the default sizes and the fake-data mode's
+    /// Attach Test File made a line 413 pt wide in the iPhone Duo's 374 pt sheet, wider than the bar, and the
+    /// accessibility audit found its text clipped (PILLAR-342). Narrower, it is 365 pt.
     private var attachmentControls: some View {
-        HStack(spacing: 20) {
+        let gap: CGFloat = dynamicTypeSize.isAccessibilitySize ? 12 : 20
+        return HStack(spacing: gap) {
             Button {
                 focus = nil
                 picksPhotos = true
@@ -576,7 +580,7 @@ struct ComposeView: View {
         }
         .buttonStyle(.borderless)
         .lineLimit(1)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, gap)
         .padding(.vertical, 10)
     }
 
