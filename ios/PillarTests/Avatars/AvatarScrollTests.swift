@@ -1,6 +1,5 @@
 import GRDB
 import MailFeature
-import PillarAvatars
 import PillarContacts
 import PillarStore
 import PillarSync
@@ -9,6 +8,7 @@ import Synchronization
 import Testing
 import UIKit
 @testable import Pillar
+@testable import PillarAvatars
 
 /// The avatars of a long inbox as it scrolls.
 @MainActor
@@ -92,6 +92,7 @@ struct AvatarScrollTests {
         let files = try await #require(cache).fileReads
         #expect(files.all >= 25, "Only \(files.all) picture files were read")
         #expect(files.onMain == 0, "A picture file was read on the main thread")
+        #expect(TilePicture.runsOnMain.withLock { $0 } == 0, "A picture was looked at for a tile on the main thread")
         #expect(sites.requests.count == 25, "The scroll asked a site")
         #expect(records.lookups.all.count == 25, "The scroll looked a record up")
         #expect(records.lookups.onMain == 0, "A record was looked up on the main thread")

@@ -17,7 +17,8 @@ public protocol RemoteImageFetching: Sendable {
 public protocol RemoteImageTransport: Sendable {
     /// The answer to `request`, and its body. A redirect is followed only to a URL `RemoteImages.allows`, or handed
     /// back as the answer by a transport that follows none. An answer with a `Content-Encoding` is refused before any
-    /// of its body is unpacked, and the body ends with `RemoteImageFetcher.Failure.tooLarge` once it passes the
+    /// of its body is unpacked, unless the transport takes gzip and that is what it names: its body then comes unpacked. The
+    /// body ends with `RemoteImageFetcher.Failure.tooLarge` once it passes the
     /// transport's limit, after the bytes within it.
     func open(_ request: URLRequest, trackers: TrackerHosts) async throws
         -> (response: URLResponse, body: AsyncThrowingStream<Data, any Error>)
@@ -52,11 +53,11 @@ public struct RemoteImageFetcher: RemoteImageFetching {
         case proxyAuthentication
     }
 
-    /// Whether `response` names a `Content-Encoding` other than `identity`.
-    static func isEncoded(_ response: HTTPURLResponse) -> Bool {
+    /// Whether `response` names a `Content-Encoding` other than `identity`, or than `gzip` if `takesGzip`.
+    static func isEncoded(_ response: HTTPURLResponse, takesGzip: Bool = false) -> Bool {
         let encoding = (response.value(forHTTPHeaderField: "Content-Encoding") ?? "")
             .trimmingCharacters(in: .whitespaces).lowercased()
-        return !encoding.isEmpty && encoding != "identity"
+        return !encoding.isEmpty && encoding != "identity" && !(takesGzip && encoding == "gzip")
     }
 
     /// A browser's generic first word, not the app's name and build, which URLSession sends by default.
@@ -132,13 +133,19 @@ public struct RemoteImageFetcher: RemoteImageFetching {
     /// is unpacked, and refuses one with a `Content-Encoding`; it counts the body as it arrives and cancels the task
     /// once it passes `byteLimit`, so no more than that is ever held. The domain icons' requests use it with limits of
     /// their own, and follow redirects themselves (decision 0106).
+    ///
+    /// With `takesGzip`, `URLSession` unpacks a gzipped body whatever was asked for, and `byteLimit` counts what comes out. It
+    /// hands over all that one read from the network unpacks to, so up to some 16 MB can be held before the count ends it
+    /// (decision 0185).
     package struct SessionTransport: RemoteImageTransport {
         private let session: URLSession
         private let byteLimit: Int
         private let followsRedirects: Bool
+        private let takesGzip: Bool
 
         package init(configuration: URLSessionConfiguration = RemoteImageFetcher.configuration(),
-                     byteLimit: Int = RemoteImageFetcher.byteLimit, followsRedirects: Bool = true) {
+                     byteLimit: Int = RemoteImageFetcher.byteLimit, followsRedirects: Bool = true, takesGzip: Bool = false) {
+            self.takesGzip = takesGzip
             session = URLSession(configuration: configuration)
             self.byteLimit = byteLimit
             self.followsRedirects = followsRedirects
@@ -149,7 +156,8 @@ public struct RemoteImageFetcher: RemoteImageFetching {
             let (body, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
             let task = session.dataTask(with: request)
             let policy = Policy(
-                trackers: trackers, byteLimit: byteLimit, followsRedirects: followsRedirects, body: continuation)
+                trackers: trackers, byteLimit: byteLimit, followsRedirects: followsRedirects, takesGzip: takesGzip,
+                body: continuation)
             task.delegate = policy
             continuation.onTermination = { _ in task.cancel() }
             let response = try await withTaskCancellationHandler {
@@ -171,15 +179,17 @@ public struct RemoteImageFetcher: RemoteImageFetching {
         let trackers: TrackerHosts
         private let byteLimit: Int
         private let followsRedirects: Bool
+        private let takesGzip: Bool
         private let body: AsyncThrowingStream<Data, any Error>.Continuation
         /// The caller waiting for the answer, and the body's bytes so far.
         private let state = Mutex<(answer: CheckedContinuation<URLResponse, any Error>?, count: Int)>((nil, 0))
 
-        init(trackers: TrackerHosts, byteLimit: Int, followsRedirects: Bool,
+        init(trackers: TrackerHosts, byteLimit: Int, followsRedirects: Bool, takesGzip: Bool,
              body: AsyncThrowingStream<Data, any Error>.Continuation) {
             self.trackers = trackers
             self.byteLimit = byteLimit
             self.followsRedirects = followsRedirects
+            self.takesGzip = takesGzip
             self.body = body
         }
 
@@ -214,7 +224,8 @@ public struct RemoteImageFetcher: RemoteImageFetching {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse)
             async -> URLSession.ResponseDisposition {
-            if let http = response as? HTTPURLResponse, RemoteImageFetcher.isEncoded(http) {
+            if let http = response as? HTTPURLResponse,
+               RemoteImageFetcher.isEncoded(http, takesGzip: takesGzip) {
                 answer(.failure(Failure.encoded))
                 body.finish(throwing: Failure.encoded)
                 return .cancel

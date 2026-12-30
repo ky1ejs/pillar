@@ -1,10 +1,13 @@
+import PillarAvatars
+import PillarStore
 import PillarUI
 import SwiftUI
 
 /// A recipient field's chips, one removable chip per recipient, with the entry being typed among them (PILLAR-208):
 /// after the last chip, or at a chip's place while it is edited. The chips wrap onto as many lines as they need
 /// (`RecipientFlow`). Each chip shows the person's name when the app knows one, and its address otherwise
-/// (`ComposeModel.chipLabel(_:)`); one that isn't an address shows its text as typed, in the error style. A tap
+/// (`ComposeModel.chipLabel(_:)`), after their avatar, which only reads what the phone holds and starts no request
+/// (decision 0136); one that isn't an address shows its text as typed, in the error style and with no avatar. A tap
 /// selects a chip and a second edits it; VoiceOver reads its address as its value and has a Remove action on it.
 /// Every chip is mail in a bug report's screenshot (`redactedMail()`).
 public struct RecipientChipField<Entry: View>: View {
@@ -57,17 +60,35 @@ public struct RecipientChipField<Entry: View>: View {
             ? Theme.tintFill : chip.isAddress ? Theme.surface : Theme.error.opacity(0.12)
         return Button { tap(chip.id) } label: {
             let shape = typeSize.isAccessibilitySize ? AnyShape(.rect(cornerRadius: 12)) : AnyShape(.capsule)
-            Text(Self.shown(label, breaksBetweenLetters: typeSize.isAccessibilitySize && chip.isAddress && label == chip.text))
+            let text = Text(
+                Self.shown(label, breaksBetweenLetters: typeSize.isAccessibilitySize && chip.isAddress && label == chip.text))
+            let lines = text
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .truncationMode(.middle)
                 .foregroundStyle(foreground)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(shape.fill(fill))
-                .overlay {
-                    if !chip.isAddress { shape.stroke(Theme.error, lineWidth: 1) }
+            Group {
+                if chip.isAddress {
+                    AvatarBeforeLabel {
+                        lines
+                        text.lineLimit(1).hidden()
+                        // Its picture goes by the address, so it doesn't wait for the name.
+                        AvatarView(
+                            sender: EmailAddress(name: model.name(for: chip.text) ?? "", address: chip.text),
+                            isRecipient: true, diameter: .infinity)
+                    }
+                    // As far from the chip's end as from its top, so the circle follows the capsule's curve.
+                    .padding(.leading, 2)
+                } else {
+                    lines.padding(.leading, 8)
                 }
-                .contentShape(shape)
+            }
+            .padding(.trailing, 8)
+            .padding(.vertical, 2)
+            .background(shape.fill(fill))
+            .overlay {
+                if !chip.isAddress { shape.stroke(Theme.error, lineWidth: 1) }
+            }
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
@@ -91,6 +112,34 @@ public struct RecipientChipField<Entry: View>: View {
         let spaced = breaksBetweenLetters ? label.map(String.init).joined(separator: zws) : label
         return spaced.replacing("@", with: "@\(zws)").replacing(".", with: ".\(zws)")
     }
+}
+
+/// A chip's label with an avatar before it, as tall as one line of the label and level with its first, so the avatar
+/// makes a chip of one line no taller at any text size.
+private struct AvatarBeforeLabel: Layout {
+    private static let spacing: CGFloat = 4
+
+    /// `subviews` are the label, the label on one line, which is only measured (a name can have a line break in it), and
+    /// the avatar.
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let indent = line(subviews) + Self.spacing
+        let label = subviews[0].sizeThatFits(labelProposal(proposal, indent: indent))
+        return CGSize(width: indent + label.width, height: label.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let line = line(subviews), indent = line + Self.spacing
+        subviews[0].place(
+            at: CGPoint(x: bounds.minX + indent, y: bounds.minY), proposal: labelProposal(proposal, indent: indent))
+        subviews[1].place(at: bounds.origin, proposal: .zero)
+        subviews[2].place(at: bounds.origin, proposal: ProposedViewSize(width: line, height: line))
+    }
+
+    private func labelProposal(_ proposal: ProposedViewSize, indent: CGFloat) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width.map { max(0, $0 - indent) }, height: proposal.height)
+    }
+
+    private func line(_ subviews: Subviews) -> CGFloat { subviews[1].sizeThatFits(.unspecified).height }
 }
 
 /// Lays its views out in lines, left to right, wrapping onto a new line when the next doesn't fit. The entry

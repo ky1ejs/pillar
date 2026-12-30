@@ -71,6 +71,19 @@ struct ComposeViewsTests {
         #expect(rows.first { $0.id == "compose-suggestion-0" }?.label == "Maya Chen, mchen@studio.example.com", "\(rows)")
     }
 
+    /// A chip is one element that reads its text and its address. The avatar in an address's chip is none of its own.
+    @Test func aChipReadsItsAddressAndNothingOfItsAvatar() async throws {
+        let model = try composeModel()
+        model.setEntry(.to, "ada@example.com, cleo, ")
+        let chips = try await elements(
+            of: RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() }
+        ) { $0.count >= 2 }
+        #expect(chips == [
+            Element(id: "compose-to-chip-0", label: "ada@example.com", value: "ada@example.com"),
+            Element(id: "compose-to-chip-1", label: "Not an address: cleo", value: "cleo"),
+        ])
+    }
+
     /// An attachment's preview reads the label it is given, and its button says which file it removes.
     @Test func anAttachmentReadsItsLabelAndItsRemoveButtonItsFile() async throws {
         let preview = try await elements(

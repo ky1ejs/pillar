@@ -1083,12 +1083,15 @@ public final class MailStore: Sendable {
         }
     }
 
-    /// Those of `mainDomains` that `claimInboxLookup` may allow a lookup of at `date`, in the order given. This claims nothing:
-    /// the claims decide as each is asked. Call it as `verifiedInboxSenders` is.
+    /// Those of `mainDomains` that `claimInboxLookup` or `claimLargerIcon` may allow a lookup of at `date`, in the order given.
+    /// This claims nothing: the claims decide as each is asked. Call it as `verifiedInboxSenders` is.
     public func unsettledMainDomains(_ mainDomains: [String], forLogos: Bool, at date: Date) async throws -> [String] {
         guard !isUnavailableFallback else { return [] }
         return try await reader.read { db in
-            try mainDomains.filter { try Self.dueInboxLookup(db, of: $0, forLogos: forLogos, at: date) != nil }
+            try mainDomains.filter {
+                try Self.dueInboxLookup(db, of: $0, forLogos: forLogos, at: date) != nil
+                    || Self.mayHaveLargerIcon(db, $0, at: date)
+            }
         }
     }
 
@@ -1412,20 +1415,85 @@ public final class MailStore: Sendable {
 
     /// Keeps what the home page of `mainDomain` gave to the request claimed at `claimedAt`. An icon is then the main domain's,
     /// as one at the usual paths is. Does nothing when that claim is gone, as it is after sign-out. `noneFrom` is as in
-    /// `recordIconAnswer`.
+    /// `recordIconAnswer`. With `mayBeLarger`, the icon is a small one, and a larger one got no answer: this was the first of the
+    /// `largerIconLimit` lookups for it. As many of the others as the round had days before wait for later rounds.
     public func recordHomePageAnswer(
-        _ result: DomainIconResult, mainDomain: String, claimedAt: Date, noneFrom: Date? = nil
+        _ result: DomainIconResult, mainDomain: String, claimedAt: Date, noneFrom: Date? = nil, mayBeLarger: Bool = false
     ) throws {
         try writer.write { db in
+            let daysBefore = try Int.fetchOne(
+                db, sql: "SELECT tries - (askedAt = ?) FROM \(Schema.Table.inboxLookup) WHERE domain = ?",
+                arguments: [claimedAt.millisecondsSince1970, mainDomain]) ?? 0
             try db.execute(sql: """
-                UPDATE \(Schema.Table.homePage) SET result = ?, askedAt = ? WHERE domain = ? AND askedAt = ?
+                UPDATE \(Schema.Table.homePage)
+                SET result = ?, askedAt = ?, largerIconTries = ?, largerIconTriesLater = ?, largerIconAskedAt = ?
+                WHERE domain = ? AND askedAt = ?
                 """, arguments: [
-                    result.rawValue, claimedAt.millisecondsSince1970, mainDomain,
+                    result.rawValue, claimedAt.millisecondsSince1970, mayBeLarger ? Self.largerIconLimit - 1 : 0,
+                    min(daysBefore, Self.largerIconLimit - 1),
+                    mayBeLarger ? claimedAt.millisecondsSince1970 : nil, mainDomain,
                     (noneFrom ?? claimedAt).millisecondsSince1970,
                 ])
             guard db.changesCount == 1, result == .icon else { return }
             try db.execute(
                 sql: "UPDATE \(Schema.Table.iconHost) SET result = ? WHERE host = ?", arguments: [result.rawValue, mainDomain])
+        }
+    }
+
+    /// How many lookups may ask for a larger icon than the one kept, the one that kept it included if it asked too. The
+    /// migration gives as many to the icons kept before it.
+    private static let largerIconLimit = 3
+
+    /// Whether the icon kept of `mainDomain` may come larger from its home page (decision 0179), as one that an earlier version
+    /// took from there, and shows: a logo would come first. Not within a day of the last lookup for it, nor within 30 days if the
+    /// company has had the three days of its first round.
+    private static func mayHaveLargerIcon(_ db: Database, _ mainDomain: String, at date: Date) throws -> Bool {
+        let statement = try db.cachedStatement(sql: """
+            SELECT EXISTS (
+                SELECT 1 FROM \(Schema.Table.homePage)
+                WHERE domain = ? AND largerIconTries > 0
+                  AND ifnull(largerIconAskedAt, 0) <= iif(largerIconTries > largerIconTriesLater, ?, ?))
+              AND NOT EXISTS (SELECT 1 FROM \(Schema.Table.companyLogo) WHERE domain = ? AND hasLogo)
+            """)
+        let times = [iconRetryInterval, inboxRoundInterval].map { date.addingTimeInterval(-$0).millisecondsSince1970 }
+        return try Bool.fetchOne(statement, arguments: [mainDomain, times[0], times[1], mainDomain]) == true
+    }
+
+    /// Whether the home page of `mainDomain` may be asked again at `date`, for mail from the opened `domain` at or below it, for
+    /// a larger icon than the one kept (decision 0179). If so, uses one of its tries: `endLargerIconLookup` takes the rest,
+    /// unless the lookup got no answer.
+    public func claimLargerIcon(of mainDomain: String, forMailFrom domain: String, at date: Date) throws -> Bool {
+        try claimLargerIcon(
+            of: mainDomain, at: date, whereExists: "SELECT 1 FROM \(Schema.Table.openedDomain) WHERE domain = ?", [domain])
+    }
+
+    /// The same for the main domain of the sender of `messageID`, with nothing opened, while `mayGoOnAsking`.
+    public func claimLargerIcon(of mainDomain: String, forInboxMessage messageID: String, at date: Date) throws -> Bool {
+        try claimLargerIcon(
+            of: mainDomain, at: date, whereExists: Self.inboxLookupReasonSQL, Self.inboxLookupReason(mainDomain, messageID))
+    }
+
+    private func claimLargerIcon(
+        of mainDomain: String, at date: Date, whereExists reason: String, _ arguments: StatementArguments
+    ) throws -> Bool {
+        // Read first: most companies have none to look for, and each lookup and walk asks this.
+        guard !isUnavailableFallback, try reader.read({ try Self.mayHaveLargerIcon($0, mainDomain, at: date) })
+        else { return false }
+        return try writer.write { db in
+            guard try Self.mayHaveLargerIcon(db, mainDomain, at: date) else { return false }
+            try db.execute(sql: """
+                UPDATE \(Schema.Table.homePage) SET largerIconTries = largerIconTries - 1, largerIconAskedAt = ?
+                WHERE domain = ? AND EXISTS (\(reason))
+                """, arguments: [date.millisecondsSince1970, mainDomain] + arguments)
+            return db.changesCount == 1
+        }
+    }
+
+    /// The lookup that `claimLargerIcon` allowed for `mainDomain` is over, whatever it found: there is no other.
+    public func endLargerIconLookup(of mainDomain: String) throws {
+        try writer.write { db in
+            try db.execute(
+                sql: "UPDATE \(Schema.Table.homePage) SET largerIconTries = 0 WHERE domain = ?", arguments: [mainDomain])
         }
     }
 
