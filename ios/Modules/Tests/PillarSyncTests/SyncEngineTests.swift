@@ -182,10 +182,11 @@ struct SyncEngineTests {
 
         gmail.add("new-reply", thread: "t1", minutes: 60)
         gmail.goOnline()
-        clock.withLock { $0.addTimeInterval(5) }
         gmail.clearCalls()
         let firstBatch = gmail.hold("messages/batchModify")
         defer { firstBatch.open() }
+        // Last: from here on the engine's own 5 s timer can start the replay, before the sync does.
+        clock.withLock { $0.addTimeInterval(5) }
         let replay = Task { try await engine.sync() }
         await firstBatch.arrived()
         gmail.fail("messages/batchModify", with: Array(repeating: 503, count: 5))
@@ -217,8 +218,9 @@ struct SyncEngineTests {
         try await engine.bulkEdit(threadIDs: ["t3", "t4"], accountID: "fixture", edit: .archive)
         await engine.waitForArchiveDelivery()
         gmail.goOnline()
-        clock.withLock { $0.addTimeInterval(5) }
         gmail.clearCalls()
+        // Last: from here on the engine's own 5 s timer can start the replay, before the sync does.
+        clock.withLock { $0.addTimeInterval(5) }
 
         try await engine.sync()
         let batches = try gmail.calls.filter { $0.path == "messages/batchModify" }.map { call -> Set<String> in

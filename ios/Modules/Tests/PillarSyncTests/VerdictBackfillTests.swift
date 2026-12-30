@@ -346,13 +346,15 @@ struct VerdictBackfillTests {
             let store = try await olderStore(gmail)
             let paused = AsyncStream<Void>.makeStream()
             var backfill = VerdictBackfill(client: gmail.client(), store: store, pageSize: 2)
-            backfill.sleep = { duration in
+            // Far longer than the app's pause: however slowly the test runs, only the cancellation ends it.
+            backfill.sleep = { _ in
                 paused.continuation.yield()
-                try await Task.sleep(for: duration)
+                try await Task.sleep(for: .seconds(3600))
             }
             let run = Task(priority: .userInitiated) { [backfill] in try await backfill.run() }
             for await _ in paused.stream { break }
             run.cancel()
+            try await wait(for: "the cancelled run to end", toEnd: { _ = try? await run.value })
             await #expect(throws: CancellationError.self) { try await run.value }
             #expect(asked(gmail).sorted() == ["m3", "m4"])
         }
