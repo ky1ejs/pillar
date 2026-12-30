@@ -63,7 +63,7 @@ struct CompanyLogoFile {
     /// A rectangle that cuts what is drawn within it, turned or slanted as its element is, in the canvas's pixels.
     private struct Clip {
         /// Its sides. No more than two of them cross a row, since a rectangle has no dents.
-        var lines: [Line] = []
+        let lines: [Line]
         /// The clip around it, which cuts too.
         let outer: Int?
 
@@ -253,9 +253,9 @@ struct CompanyLogoFile {
         }
     }
 
-    /// Fills `columns` of one row of `shape`: a pixel is in it if its centre is. The app does this itself because nothing can stop
-    /// the system's own fill, which takes many seconds for some small files. Here a row costs no more than a look at
-    /// each line and a write to each pixel, whatever the shape.
+    /// Fills `columns` of one row of `shape`: a pixel is in it if its centre is. The app does this itself because
+    /// nothing can stop the system's own fill, which takes many seconds for some small files. Here a row costs no more than a
+    /// look at each line and a write to each pixel, whatever the shape.
     private func fill(_ shape: Shape, _ row: Int, _ columns: Range<Int>, on layer: UnsafeMutablePointer<Pixel>,
                       _ crossings: inout Crossings) {
         // Counted one by one, so that a second look counts too. A Release build drops it with `count`.
