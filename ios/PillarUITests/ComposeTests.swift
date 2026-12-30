@@ -979,14 +979,25 @@ final class ComposeTests: XCTestCase {
         .button, .textField, .textView, .switch, .link, .menuButton,
     ]
 
-    /// The app's elements as VoiceOver reaches them: a depth-first walk of one snapshot, leaving out the keyboard,
-    /// which is the system's. Each comes with whether it is inside a control with a label, as a menu's own button is
-    /// inside the From control: VoiceOver reads that control as one element, by its label.
+    /// The app's elements as VoiceOver reaches them: a depth-first walk of one snapshot, leaving out the keyboard's
+    /// window, which is the system's. Each comes with whether it is inside a control with a label, as a menu's own
+    /// button is inside the From control: VoiceOver reads that control as one element, by its label.
+    ///
+    /// The whole window, not only its `Keyboard` element: the QuickType bar ("Typing Predictions", in the
+    /// `SystemInputAssistantView`) sits beside the keys in that window, not inside them. Its three candidates are
+    /// buttons a third of the screen wide, and while the system has no candidates yet, on a slow machine, their
+    /// labels are empty; that failed the label check on GitHub's xcode-27 runner and on an iPhone Duo (PILLAR-354).
+    /// Pillar's own bar over the keyboard (Photos, Files, Hide Keyboard) is in the app's main window, so the walk
+    /// still reaches it, and the order checks that it does.
     @MainActor
     private func walk(_ app: XCUIApplication) throws -> [(element: XCUIElementSnapshot, inLabelled: Bool)] {
         var found: [(XCUIElementSnapshot, Bool)] = []
+        func holdsKeyboard(_ element: XCUIElementSnapshot) -> Bool {
+            element.elementType == .keyboard || element.children.contains(where: holdsKeyboard)
+        }
         func visit(_ element: XCUIElementSnapshot, inLabelled: Bool) {
-            guard element.elementType != .keyboard else { return }
+            guard element.elementType != .keyboard, !(element.elementType == .window && holdsKeyboard(element))
+            else { return }
             found.append((element, inLabelled))
             let labelled = inLabelled || (Self.controls.contains(element.elementType) && !element.label.isEmpty)
             for child in element.children { visit(child, inLabelled: labelled) }
@@ -1021,8 +1032,8 @@ final class ComposeTests: XCTestCase {
 
     /// Checks that the sheet's controls come in `expected` order, each named by `orderName(_:)`, with repeats in a
     /// row counted once (an attachment's preview and its remove button; one chip after another), and that every
-    /// button, text field and text view in the app outside the keyboard has a label VoiceOver can read, or is inside
-    /// a control that has.
+    /// button, text field and text view in the app outside the keyboard's window has a label VoiceOver can read, or
+    /// is inside a control that has.
     @MainActor
     private func assertOrderAndLabels(_ app: XCUIApplication, _ expected: [String], _ state: String,
                                       file: StaticString = #filePath, line: UInt = #line) throws {
