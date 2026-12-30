@@ -5,7 +5,7 @@ import Synchronization
 import Testing
 @testable import PillarAvatars
 
-/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135 and 0156).
+/// What the logo reader takes, what it refuses, and what a hostile file can cost (decisions 0135, 0156, 0180 and 0185).
 @Suite(.timeLimit(.minutes(10)))
 struct CompanyLogoFileTests {
     private static let shape = "<rect width=\"100\" height=\"100\"/>"
@@ -104,6 +104,7 @@ struct CompanyLogoFileTests {
          [(20, 20)], [(90, 90)], "ffcccc"),
         ("opacity ends with its group", "<g opacity='.5'><g/><defs><g opacity='.5'><rect/></g></defs></g><rect width='50' height='50' fill='#f00'/>",
          [(20, 20)], [(90, 90)], "ff0000"),
+        ("rgb()", "<rect width='50' height='50' fill='rgb( 204 , 0,17)'/>", [(20, 20)], [(90, 90)], "cc0011"),
         ("text beside shapes", "<title>A &amp; B</title><desc>&#x41;</desc><!-- c --><rect id='caf\u{E9}' class='b' xml:space='preserve' width='50' height='50'><title>D</title></rect>",
          [(20, 20)], [(90, 90)], "000000"),
     ]
@@ -161,11 +162,395 @@ struct CompanyLogoFileTests {
     /// The attributes real files have on their root, a byte order mark, and an XML declaration.
     @Test func theRootsUsualAttributesAreTaken() {
         let root = "xmlns:xlink='http://www.w3.org/1999/xlink' version='1.2' baseProfile='tiny-ps' id='a' class='b' "
-            + "x='0px' y='0px' width='100%' height='24.5mm' xml:space='preserve' fill='#c00' fill-rule='evenodd'"
+            + "xmlns:tool='https://tool.example/' x='0px' y='0px' width='100%' height='24.5mm' xml:space='preserve' fill='#c00' fill-rule='evenodd'"
         let file = TestLogo.file(Self.shape, root: root)
         for start in ["", "\u{FEFF}", "<?xml version=\"1.0\"?>\n", "<?xml version='1.0' encoding='utf-8' standalone='no'?>\r\n",
                       "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?><!-- Made by hand -->\n"] {
             #expect(Self.image(Data(start.utf8) + file) != nil, "\(start)")
+        }
+    }
+
+    /// The root has a size and no `viewBox`, which means a `viewBox` of that size from 0, 0.
+    @Test(arguments: [("50", "50"), ("50px", " 50 "), ("200", "100"), ("0.5", "5e1")])
+    func aSizeStandsInForAMissingViewBox(width: String, height: String) throws {
+        func drawing(_ viewBox: String?, _ root: String) throws -> [UInt8] {
+            let shapes = "<rect width='.4' height='30' fill='red'/><circle cx='20' cy='20' r='15'/>"
+            let image = try #require(Self.image(TestLogo.file(shapes, viewBox: viewBox, root: root)))
+            return try Self.pixels(allColors: true) { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        let size = "width='\(width)' height='\(height)'", plain = [width, height].map { $0.replacing("px", with: "") }
+        let expected = try drawing("0 0 \(plain[0]) \(plain[1])", "")
+        #expect(try drawing(nil, size) == expected)
+        #expect(try drawing(nil, size + " x='9' y='9'") == expected, "The root's place on a page counts for nothing")
+        #expect(try drawing("0 0 100 100", size) != expected, "A viewBox comes first")
+    }
+
+    @Test(arguments: [
+        "", "width='50'", "height='50'", "width='0' height='50'", "width='50' height='0'", "width='-50' height='50'",
+        "width='100%' height='100%'", "width='50mm' height='50mm'", "width='50' height='5em'", "width='auto' height='50'",
+        "width='' height='50'", "width='50 50' height='50'", "width='1e999' height='50'", "width='nan' height='50'",
+        "width='1e-320' height='1e-320'", "width='50' height='50' viewBox=''", "width='50' height='50' viewBox='0 0 0 50'",
+    ])
+    func aSizeThatIsNotTwoPlainLengthsIsNoViewBox(root: String) {
+        #expect(CompanyLogoFile(TestLogo.file("<rect width='9' height='9'/>", viewBox: nil, root: root)) == nil)
+    }
+
+    /// Whatever such an attribute says, also where any other would refuse the file, and on every element taken.
+    @Test func dataAttributesAreIgnored() throws {
+        let data = "data-name='Size \u{2013} 1' data-a.b='url(https://logo.example/a.svg)' data-='&lt;script>'"
+        let body = "<title \(data)>a</title><desc \(data)/><defs \(data)><clipPath id='a' \(data)><rect width='50' height='50' \(data)/>"
+            + "</clipPath></defs><g clip-path='url(#a)' \(data)><path d='M0 0h9v9z' \(data)/><polygon points='0 0 9 9 0 9' \(data)/>"
+            + "<circle r='50' \(data)/><ellipse rx='50' ry='20' \(data)/></g>"
+        func drawing(_ body: String, _ root: String) throws -> [UInt8] {
+            let image = try #require(Self.image(TestLogo.file(body, root: root)))
+            return try Self.pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        #expect(try drawing(body, data) == drawing(body.replacing(data, with: ""), ""))
+        for near in ["data='a'", "dataname='a'", "Data-name='a'", "xdata-name='a'"] {
+            #expect(CompanyLogoFile(TestLogo.file("<g \(near)/>" + Self.shape)) == nil, "\(near)")
+        }
+    }
+
+    // MARK: Clips
+
+    /// Each with points of the drawing it paints and points it leaves white. The square `a` is the top left quarter.
+    private static let clips: [(name: String, body: String, painted: [(Int, Int)], white: [(Int, Int)])] = [
+        ("over the whole canvas", "<clipPath id='b'><path d='M0 0h100v100H0z'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(0, 0), (119, 0), (0, 119), (119, 119), (60, 60)], []),
+        ("cuts a shape", "<g clip-path='url(#a)'>\(shape)</g>", [(0, 0), (59, 59)], [(60, 30), (30, 60), (90, 90)]),
+        ("on the shape itself", "<rect clip-path='url(#a)' width='100' height='100'/>", [(59, 59)], [(60, 30), (30, 60)]),
+        ("not on what comes after", "<g clip-path='url(#a)'/><rect y='50' width='100' height='50'/>", [(90, 90)], [(30, 30)]),
+        ("defined after its use", "<g clip-path='url(#z)'>\(shape)</g><clipPath id='z'><rect width='50' height='50'/></clipPath>",
+         [(59, 59)], [(60, 30), (30, 60)]),
+        ("in a group that is moved and scaled", "<g transform='translate(50 50) scale(.5)'><g clip-path='url(#a)'>\(shape)</g></g>",
+         [(61, 61), (88, 88)], [(58, 58), (92, 70), (70, 92)]),
+        ("with the element's own transform", "<g transform='translate(50 50)' clip-path='url(#a)'>\(shape)</g>",
+         [(61, 61), (118, 118)], [(58, 90), (30, 30)]),
+        ("in a group that is turned", "<g transform='rotate(45 50 50)'><g clip-path='url(#a)'>\(shape)</g></g>",
+         [(60, 57), (60, 5), (30, 25), (90, 25)], [(60, 63), (20, 50), (100, 50)]),
+        ("defined in a group that is moved, which doesn't move it",
+         "<g transform='translate(50 50)'><clipPath id='b'><rect width='50' height='50'/></clipPath></g><g clip-path='url(#b)'>\(shape)</g>",
+         [(5, 5), (59, 59)], [(60, 30), (90, 90)]),
+        ("its rectangle moved", "<clipPath id='b'><rect transform='translate(50)' width='50' height='50'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(61, 30), (118, 58)], [(58, 30), (90, 61)]),
+        ("one in another", "<clipPath id='b'><rect x='25' y='25' width='75' height='75'/></clipPath><g clip-path='url(#a)'><g clip-path='url(#b)'>\(shape)</g></g>",
+         [(31, 31), (58, 58)], [(28, 45), (45, 28), (62, 45), (90, 90)]),
+        ("two that don't meet", "<clipPath id='b'><rect x='60' width='40' height='99'/></clipPath><rect y='90' width='100' height='10'/>"
+            + "<g clip-path='url(#a)'><g clip-path='url(#b)'>\(shape)</g></g>", [(60, 115)], [(30, 30), (90, 30), (65, 30)]),
+        ("in a faded group with one shape", "<rect width='50' height='100'/><g opacity='.999' clip-path='url(#a)'><rect width='100' height='100' fill='black'/></g>",
+         [(30, 30), (30, 90)], [(90, 30), (90, 90)]),
+        ("a polygon, wound the other way", "<clipPath id='b' clipPathUnits='userSpaceOnUse'><title>a</title><polygon points='0,0 0,50 50,50 50,0'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(59, 59)], [(60, 30), (30, 60)]),
+        ("whatever its rectangle's paint", "<clipPath id='b'><rect fill='none' opacity='0' width='50' height='50'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(59, 59)], [(60, 30), (30, 60)]),
+        ("lines that add up with rounding", "<clipPath id='b'><path d='m.1 .1h49.7v49.7h-49.7v-49.7z'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
+         [(30, 30)], [(61, 30), (30, 61)]),
+        ("in the large units of a group that scales down",
+         "<clipPath id='b'><rect width='20000' height='10000'/></clipPath><g transform='scale(.005)' clip-path='url(#b)'><rect width='20000' height='20000'/></g>",
+         [(5, 5), (118, 58)], [(5, 61), (118, 118)]),
+    ]
+
+    @Test(arguments: clips.indices)
+    func aClipCutsWhatIsInIt(index: Int) throws {
+        let (name, body, painted, white) = Self.clips[index]
+        let image = try #require(
+            Self.image(TestLogo.file("<defs><clipPath id='a'><rect width='50' height='50'/></clipPath></defs>" + body)), "\(name)")
+        for (x, y) in painted { #expect(try Self.color(image, x, y) == "000000", "\(name) at \(x), \(y)") }
+        for (x, y) in white { #expect(try Self.color(image, x, y) == "ffffff", "\(name) at \(x), \(y)") }
+    }
+
+    /// A clip over the whole canvas changes no pixel, faded groups and edges among them, wherever the `viewBox` is.
+    @Test func aClipOverTheWholeCanvasChangesNothing() throws {
+        let shapes = "<g opacity='.6'><circle cx='40' cy='2030' r='28.3' fill='red'/><path d='M1 1990L77 2080 3 2071z'/></g>"
+        func drawing(_ body: String) throws -> [UInt8] {
+            let image = try #require(Self.image(TestLogo.file(body, viewBox: "-3.7 1990.1 83.3 91.7")))
+            return try Self.pixels(allColors: true) { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        let clip = "<clipPath id='a'><path d='M-3.7 1990.1h83.3v91.7h-83.3z'/></clipPath>"
+        let cut = try drawing(clip + "<g clip-path='url(#a)'>\(shapes)</g>")
+        #expect(try cut == drawing(shapes))
+    }
+
+    /// A clip that isn't one rectangle, or a reference that names no such clip.
+    @Test(arguments: [
+        // Missing, itself, a ring, not a clip, two of the same name, or named another way
+        "<g clip-path='url(#b)'/>", "<clipPath id='b' clip-path='url(#b)'>\(shape)</clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect clip-path='url(#b)' width='9' height='9'/></clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect clip-path='url(#c)' width='9' height='9'/></clipPath><clipPath id='c'><rect clip-path='url(#b)' width='9' height='9'/></clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect id='c' width='9' height='9'/></clipPath><g clip-path='url(#c)'/>", "<g id='b' clip-path='url(#b)'/>",
+        "<clipPath id='a'>\(shape)</clipPath><g clip-path='url(#a)'/>", "<g id='a'/><g clip-path='url(#a)'/>",
+        "<g clip-path='url(#A)'/>", "<g clip-path='url( #a )'/>", "<g clip-path='url(\"#a\")'/>", "<g clip-path='url(#a) '/>", "<g clip-path='url(#a'/>",
+        "<g clip-path='url(#)'/>", "<g clip-path='URL(#a)'/>", "<g clip-path='#a'/>", "<g clip-path=''/>", "<g clip-path='none'/>",
+        "<g clip-path='url(#a) url(#a)'/>", "<g clip-path='url(a.svg#a)'/>", "<g clip-path='url(https://logo.example/a.svg#a)'/>",
+        "<g clip-path='inset(0)'/>", "<g clip-path='url(#%61)'/>", "<g clip-path='url(#\u{E9})'/>", "<title clip-path='url(#a)'>a</title>",
+        "<defs clip-path='url(#a)'/>",
+        // In the clip
+        "<clipPath id='b'/>", "<clipPath id='b'><title>a</title></clipPath>", "<clipPath id='b'>\(shape)\(shape)</clipPath>",
+        "<clipPath id='b'><g>\(shape)</g></clipPath>", "<clipPath id='b'><clipPath>\(shape)</clipPath></clipPath>",
+        "<clipPath id='b'><use href='#a'/></clipPath>", "<clipPath id='b'><circle r='9'/></clipPath>", "<clipPath id='b'><circle r='.001'/></clipPath>",
+        "<clipPath id='b'><rect/></clipPath>", "<clipPath id='b'><rect width='9'/></clipPath>", "<clipPath id='b'><path d=''/></clipPath>",
+        "<clipPath id='b'><path d='M0 0h9v9z'/></clipPath>", "<clipPath id='b'><path d='M0 0h9v9H1z'/></clipPath>",
+        "<clipPath id='b'><path d='M0 0h9v9H0zM20 20h9v9h-9z'/></clipPath>", "<clipPath id='b'><path d='M0 0L9 9H0L9 0z'/></clipPath>",
+        "<clipPath id='b'><path d='M0 0h4h5v9H0z'/></clipPath>", "<clipPath id='b'><path d='M0 0C1 0 8 0 9 0V9H0z'/></clipPath>",
+        "<clipPath id='b' clipPathUnits='objectBoundingBox'>\(shape)</clipPath>", "<clipPath id='b' transform='scale(2)'>\(shape)</clipPath>",
+        "<clipPath id='b' opacity='1'>\(shape)</clipPath>", "<clipPath id='b'><script/></clipPath>",
+        // Too far away once it is placed
+        "<clipPath id='b'><rect width='1000' height='1000'/></clipPath><g transform='scale(100)' clip-path='url(#b)'/>",
+        "<g transform='translate(1e8)' clip-path='url(#a)'/>",
+        "<clipPath id='b'><rect width='20000' height='10000'/></clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect width='1e12' height='9'/></clipPath>",
+    ])
+    func aClipThatIsNotOneRectangleInTheFileRefusesIt(body: String) {
+        let start = "<defs><clipPath id='a'>\(Self.shape)</clipPath></defs><g clip-path='url(#a)'>\(Self.shape)</g>"
+        #expect(CompanyLogoFile(TestLogo.file(start)) != nil)
+        #expect(CompanyLogoFile(TestLogo.file(start + body)) == nil)
+        #expect(CompanyLogoFile(TestLogo.file(body + start)) == nil, "Before the rest")
+    }
+
+    // MARK: Gradients
+
+    private static let blackToWhite = "<stop stop-color='#000'/><stop offset='1' stop-color='#fff'/>"
+
+    /// Each fills the whole drawing by the gradient `a`, with the grey it has at points of the drawing, from 0 to 255. Along the
+    /// middle of a row, the pixel at 30 is 25.4 units from the left, the one at 60 is 50.4 and the one at 90 is 75.4.
+    private static let gradients: [(name: String, body: String, greys: [(x: Int, y: Int, grey: Int)])] = [
+        ("linear", "<linearGradient id='a'>\(blackToWhite)</linearGradient>\(filled)", [(30, 5, 65), (60, 60, 129), (90, 115, 192)]),
+        ("linear, down", "<linearGradient id='a' x2='0' y2='100%'>\(blackToWhite)</linearGradient>\(filled)", [(5, 30, 65), (60, 60, 129), (115, 90, 192)]),
+        ("defined after its use", "\(filled)<defs><linearGradient id='a'>\(blackToWhite)</linearGradient></defs>", [(60, 60, 129)]),
+        ("in the shape's units", "<linearGradient id='a' gradientUnits='userSpaceOnUse' x1='50' x2='100px'>\(blackToWhite)</linearGradient>\(filled)",
+         [(30, 60, 0), (60, 60, 2), (90, 60, 130)]),
+        ("in parts of the drawing", "<linearGradient id='a' gradientUnits='userSpaceOnUse' x1='50%'>\(blackToWhite)</linearGradient>\(filled)",
+         [(30, 60, 0), (90, 60, 130)]),
+        ("in the box around the shape", "<linearGradient id='a'>\(blackToWhite)</linearGradient><rect x='50' width='50' height='50' fill='url(#a)'/>",
+         [(60, 30, 2), (90, 30, 130), (30, 30, 255)]),
+        ("in the box around a curve", "<linearGradient id='a' x2='0' y2='1'>\(blackToWhite)</linearGradient><path fill='url(#a)' d='M0 0C0 133.33 100 133.33 100 0zM90 90'/>",
+         [(60, 30, 65), (60, 60, 129), (60, 90, 192)]),
+        ("in a group's shapes, each in its own box", "<linearGradient id='a'>\(blackToWhite)</linearGradient><g fill='url(#a)'>"
+            + "<rect width='50' height='50'/><rect x='50' y='50' width='50' height='50'/></g>", [(30, 30, 130), (90, 90, 130)]),
+        ("moved with its shape", "<linearGradient id='a'>\(blackToWhite)</linearGradient><rect transform='translate(100) scale(-1 1)' width='100' height='100' fill='url(#a)'/>",
+         [(30, 60, 190), (90, 60, 63)]),
+        ("turned", "<linearGradient id='a' gradientTransform='rotate(90)'>\(blackToWhite)</linearGradient>\(filled)", [(5, 30, 65), (115, 90, 192)]),
+        ("its transforms, the last first", "<linearGradient id='a' gradientTransform='translate(.5) scale(.5)'>\(blackToWhite)</linearGradient>\(filled)",
+         [(30, 60, 0), (90, 60, 130)]),
+        ("pad", "<linearGradient id='a' x1='.4' x2='.6' spreadMethod='pad'><stop stop-color='#333'/><stop offset='1' stop-color='#ccc'/></linearGradient>\(filled)",
+         [(30, 60, 0x33), (90, 60, 0xCC)]),
+        ("repeat", "<linearGradient id='a' x2='.5' spreadMethod='repeat'>\(blackToWhite)</linearGradient>\(filled)", [(30, 60, 130), (75, 60, 66), (90, 60, 130), (105, 60, 193)]),
+        ("reflect", "<linearGradient id='a' x2='.5' spreadMethod='reflect'>\(blackToWhite)</linearGradient>\(filled)", [(30, 60, 130), (75, 60, 189), (105, 60, 62)]),
+        ("reflect, before its start", "<linearGradient id='a' x1='.5' spreadMethod='reflect'>\(blackToWhite)</linearGradient>\(filled)", [(15, 60, 189), (45, 60, 62)]),
+        ("radial", "<radialGradient id='a'>\(blackToWhite)</radialGradient>\(filled)", [(60, 60, 3), (90, 60, 130), (60, 30, 125), (3, 3, 255)]),
+        ("radial, in the shape's units", "<radialGradient id='a' gradientUnits='userSpaceOnUse' cx='0' cy='0' r='100'>\(blackToWhite)</radialGradient>\(filled)",
+         [(60, 0, 129), (0, 90, 192), (118, 118, 255)]),
+        ("radial, in parts of the drawing", "<radialGradient id='a' gradientUnits='userSpaceOnUse' cx='0%' cy='0%' r='50%'>\(blackToWhite)</radialGradient>\(filled)",
+         [(30, 0, 130)]),
+        ("radial, repeated", "<radialGradient id='a' cx='0' cy='0' r='.5' spreadMethod='repeat'>\(blackToWhite)</radialGradient>\(filled)", [(30, 0, 130), (90, 0, 130), (105, 0, 193)]),
+        // From 25 to the circle's edges at 0 and 100.
+        ("radial, from a focus", "<radialGradient id='a' fx='.25'>\(blackToWhite)</radialGradient>\(filled)", [(15, 60, 123), (60, 60, 86), (90, 60, 171)]),
+        ("one stop", "<linearGradient id='a'><stop offset='.5' stop-color='#456'/></linearGradient>\(filled)", [(30, 60, 0x44), (90, 60, 0x44)]),
+        ("stops at one place, and one before the last", "<linearGradient id='a'><stop stop-color='#333'/><stop offset='50%' stop-color='#333'/><stop offset='.5' stop-color='#ccc'/>"
+            + "<stop offset='.2' stop-color='#999'/></linearGradient>\(filled)", [(30, 60, 0x33), (57, 60, 0x33), (63, 60, 0x99)]),
+        ("stops from 0 to 1 only", "<linearGradient id='a'><stop offset='-3' stop-color='#000'/><stop offset='300%' stop-color='#fff'/></linearGradient>\(filled)", [(60, 60, 129)]),
+        ("a stop's opacity", "<linearGradient id='a'><stop stop-opacity='0'/><stop offset='1'/></linearGradient>\(filled)", [(30, 60, 190), (90, 60, 63)]),
+        ("a colour that fades keeps its own", "<linearGradient id='a'><stop stop-color='#fff' stop-opacity='0'/><stop offset='1' stop-color='#000'/></linearGradient>"
+            + "<rect width='100' height='100'/>\(filled)", [(60, 60, 64)]),
+        ("faded by its shape and group", "<linearGradient id='a'><stop/></linearGradient><g opacity='.5'><rect width='100' height='100' fill='url(#a)' fill-opacity='.8' opacity='.5'/></g>",
+         [(60, 60, 204)]),
+        ("its ends at one point, which is the last colour", "<linearGradient id='a' x2='0' spreadMethod='repeat'><stop/><stop offset='1' stop-color='#777'/></linearGradient>\(filled)", [(30, 60, 0x77)]),
+        ("a radius of 0, the same", "<radialGradient id='a' r='0'><stop/><stop offset='1' stop-color='#777'/></radialGradient>\(filled)", [(60, 60, 0x77)]),
+        ("a radius far larger than the drawing", "<radialGradient id='a' cx='-9999' r='9999.5'><stop stop-color='#555'/><stop offset='1' stop-color='#777'/></radialGradient>\(filled)",
+         [(30, 60, 0x77), (90, 60, 0x77)]),
+        ("stops from another", "<linearGradient id='a' href='#b'/><linearGradient id='b'>\(blackToWhite)</linearGradient>\(filled)", [(30, 60, 65)]),
+        ("stops from one of the other kind, and not where it lies", "<radialGradient id='b' cx='0' spreadMethod='repeat'>\(blackToWhite)</radialGradient>"
+            + "<linearGradient id='a' x2='.5' xlink:href='#b'/>\(filled)", [(30, 60, 130), (90, 60, 130)]),
+        ("all it doesn't say from another", "<linearGradient id='b' gradientUnits='userSpaceOnUse' x1='9' x2='50' spreadMethod='reflect' gradientTransform='translate(50)'>\(blackToWhite)</linearGradient>"
+            + "<linearGradient id='a' x1='0' href='#b'/>\(filled)", [(30, 60, 125), (90, 60, 130)]),
+        ("its own stops and transform before another's", "<linearGradient id='b' gradientTransform='scale(9)'><stop stop-color='red'/></linearGradient>"
+            + "<linearGradient id='a' gradientTransform='scale(1)' href='#b'>\(blackToWhite)</linearGradient>\(filled)", [(30, 60, 65)]),
+        ("in a shape with no height or width", "<linearGradient id='a'>\(blackToWhite)</linearGradient><rect x='50' width='50' height='100'/>"
+            + "<path fill='url(#a)' d='M20 0V100M20 0'/><path fill='url(#a)' d='M0 20H100'/>", [(24, 60, 255), (30, 24, 255), (90, 60, 0)]),
+        ("with text", "<linearGradient id='a' data-name='b'><title>c</title><stop id='d' class='e'/><desc>f</desc></linearGradient>\(filled)", [(60, 60, 0)]),
+    ]
+
+    private static let filled = "<rect width='100' height='100' fill='url(#a)'/>"
+
+    @Test(arguments: gradients.indices)
+    func aGradientHasItsColours(index: Int) throws {
+        let (name, body, greys) = Self.gradients[index]
+        let image = try #require(Self.image(TestLogo.file(body, root: "xmlns:xlink='http://www.w3.org/1999/xlink'")), "\(name) was refused")
+        for (x, y, grey) in greys {
+            let color = try Self.color(image, x, y), red = try #require(Int(color.prefix(2), radix: 16))
+            #expect(abs(red - grey) <= 2, "\(name) at \(x), \(y): \(color)")
+        }
+    }
+
+    /// Red, green and blue change each on its own.
+    @Test func aGradientMixesEachPartOfItsColours() throws {
+        let body = "<linearGradient id='a'><stop stop-color='#f08000'/><stop offset='1' stop-color='rgb(0,128,255)'/></linearGradient>" + Self.filled
+        let image = try #require(Self.image(TestLogo.file(body)))
+        #expect(try Self.color(image, 0, 60) == "ef8001" && Self.color(image, 119, 60) == "0180fe")
+        #expect(try ["77807f", "778080", "768080", "778081"].contains(Self.color(image, 60, 60)))
+    }
+
+    /// A gradient the reader doesn't know, or a reference that names none.
+    @Test(arguments: [
+        // Missing, not a gradient, two of the same name, or named another way
+        "<g fill='url(#b)'/>", "<rect id='b' fill='url(#b)'/>", "<clipPath id='b'>\(shape)</clipPath><g fill='url(#b)'/>", "<linearGradient id='a'><stop/></linearGradient>",
+        "<g clip-path='url(#a)'/>", "<g fill='url(#A)'/>", "<g fill='url(#a) #fff'/>", "<g fill='url(#a) none'/>", "<g fill='url(\"#a\")'/>", "<g fill='#a'/>",
+        "<g fill='url(https://logo.example/a.svg#a)'/>", "<g fill='url(a.svg#a)'/>", "<g stroke='url(#a)'/>",
+        // From another: missing, itself, a ring, two steps, not a gradient, one with no stops, elsewhere
+        "<linearGradient href='#b'/>", "<linearGradient id='b' href='#b'/>\(paint)", "<linearGradient id='b' href='#c'/><linearGradient id='c' href='#b'/>\(paint)",
+        "<linearGradient id='b' href='#c'/><linearGradient id='c' href='#a'/>\(paint)", "<g id='c'/><linearGradient id='b' href='#c'/>\(paint)",
+        "<linearGradient href='https://logo.example/a.svg#a'/>", "<linearGradient href='a'/>", "<linearGradient href='url(#a)'/>", "<linearGradient href=''/>",
+        "<linearGradient href='#a' xlink:href='#a'/>",
+        // Its attributes and stops
+        "<linearGradient id='b'/>", "<radialGradient><title>a</title></radialGradient>", "<linearGradient gradientUnits='a'><stop/></linearGradient>",
+        "<linearGradient spreadMethod='a'><stop/></linearGradient>", "<linearGradient x1='1em'><stop/></linearGradient>", "<linearGradient x1=''><stop/></linearGradient>",
+        "<linearGradient cx='1'><stop/></linearGradient>", "<radialGradient x1='1'><stop/></radialGradient>", "<radialGradient r='-1'><stop/></radialGradient>",
+        "<radialGradient fr='0'><stop/></radialGradient>", "<linearGradient fill='red'><stop/></linearGradient>", "<linearGradient opacity='1'><stop/></linearGradient>",
+        "<linearGradient gradientTransform='scale(0)'><stop/></linearGradient>", "<linearGradient gradientTransform='skewX(9)'><stop/></linearGradient>",
+        "<linearGradient transform='scale(1)'><stop/></linearGradient>", "<linearGradient style='a'><stop/></linearGradient>", "<stop/>", "<g><stop/></g>",
+        "<linearGradient><stop offset='a'/></linearGradient>", "<linearGradient><stop offset='1px'/></linearGradient>", "<linearGradient><stop stop-color='a'/></linearGradient>",
+        "<linearGradient><stop stop-color='url(#a)'/></linearGradient>", "<linearGradient><stop stop-color='none'/></linearGradient>", "<linearGradient><stop stop-color='currentColor'/></linearGradient>",
+        "<linearGradient><stop stop-opacity='50%'/></linearGradient>", "<linearGradient><stop style='stop-color:red'/></linearGradient>", "<linearGradient><stop><stop/></stop></linearGradient>",
+        "<linearGradient><stop/><animate/></linearGradient>", "<linearGradient><rect/></linearGradient>", "<linearGradient><linearGradient><stop/></linearGradient></linearGradient>",
+        "<clipPath id='b'><linearGradient><stop/></linearGradient>\(shape)</clipPath>", "<rect><linearGradient><stop/></linearGradient></rect>",
+        // A focus on the circle or outside it, where the versions of SVG differ
+        "<radialGradient id='b' fx='1'><stop/></radialGradient>\(paint)", "<radialGradient id='b' fx='2'><stop/></radialGradient>\(paint)",
+        // Where rounding would show: too small, too far, with axes that nearly meet, or with parts that cancel
+        "<linearGradient id='b' x2='1e-9'><stop/></linearGradient>\(paint)", "<linearGradient id='b' x2='1e-300'><stop/></linearGradient>\(paint)",
+        "<radialGradient id='b' r='1e-9'><stop/></radialGradient>\(paint)", "<linearGradient id='b' x1='1e12' x2='2e12'><stop/></linearGradient>\(paint)",
+        "<linearGradient id='b' x1='-1e308' x2='1e308'><stop/></linearGradient>\(paint)", "<radialGradient id='b' r='1e308' cx='1e308'><stop/></radialGradient>\(paint)",
+        "<linearGradient id='b' gradientTransform='matrix(1 1 1 1.0000001 0 0)'><stop/></linearGradient>\(paint)",
+        "<linearGradient id='b' gradientTransform='translate(1e10) translate(-1e10)'><stop/></linearGradient>\(paint)",
+    ])
+    func aGradientOutsideTheListRefusesTheFile(body: String) {
+        let root = "xmlns:xlink='http://www.w3.org/1999/xlink'", start = "<linearGradient id='a'><stop/></linearGradient>" + Self.filled
+        #expect(CompanyLogoFile(TestLogo.file(start, root: root)) != nil)
+        #expect(CompanyLogoFile(TestLogo.file(start + body, root: root)) == nil)
+        #expect(CompanyLogoFile(TestLogo.file(body + start, root: root)) == nil, "Before the rest")
+    }
+
+    private static let paint = "<rect width='100' height='100' fill='url(#b)'/>"
+
+    @Test func theStopsAndGradientsAreBounded() {
+        func stops(_ count: Int) -> Data {
+            TestLogo.file("<linearGradient id='a'>" + String(repeating: "<stop/>", count: count) + "</linearGradient>" + Self.filled)
+        }
+        #expect(Self.read(stops(CompanyLogoFile.stopLimit)) != nil)
+        #expect(Self.read(stops(CompanyLogoFile.stopLimit + 1)) == nil)
+        // Each shape's 4 lines count too.
+        let most = CompanyLogoFile.lineLimit / (CompanyLogoFile.gradientLines + 4)
+        func shapes(_ count: Int) -> Data { TestLogo.file("<linearGradient id='a'><stop/></linearGradient>" + String(repeating: Self.filled, count: count)) }
+        #expect(Self.read(shapes(most)) != nil)
+        #expect(Self.read(shapes(most + 1)) == nil)
+    }
+
+    // MARK: Strokes
+
+    /// Each on `<path d='M0 0h50v50h-50z'/>`, which isn't a rectangle to the reader.
+    @Test(arguments: [
+        "stroke='none'", "stroke-width='3'", "stroke-width='0' stroke='red'", "stroke-width='0px'", "stroke='red' stroke-opacity='0'", "stroke-linejoin='round'", "stroke-linejoin='bevel'",
+        "stroke-linecap='round'", "stroke-miterlimit='2'", "stroke-dasharray='1 2'", "stroke-dasharray='none' stroke-dashoffset='1'", "stroke='none' stroke-width='9' stroke-linejoin='miter'",
+    ])
+    func anAttributeOfNoStrokeChangesNothing(attributes: String) throws {
+        func drawing(_ body: String, _ root: String = "") throws -> [UInt8] {
+            let image = try #require(Self.image(TestLogo.file(body, root: root)))
+            return try Self.pixels { $0.draw(image, in: CGRect(x: 0, y: 0, width: 120, height: 120)) }
+        }
+        let path = "<path d='M0 0h50v50h-50z'/>", expected = try drawing(path)
+        #expect(try drawing("<path \(attributes) d='M0 0h50v50h-50z'/>") == expected)
+        #expect(try drawing("<g \(attributes)>\(path)</g>") == expected)
+        #expect(try drawing(path, attributes) == expected)
+    }
+
+    /// Each with points of the drawing and their colours.
+    private static let strokes: [(attributes: String, colors: [(Int, Int, String)])] = [
+        // From 15 to 25 units and from 65 to 75
+        ("stroke='red' stroke-width='10'", [(16, 60, "ffffff"), (20, 60, "ff0000"), (28, 60, "ff0000"), (32, 60, "000000"), (60, 60, "000000"), (80, 60, "ff0000"), (92, 60, "ffffff"), (19, 19, "ff0000")]),
+        ("stroke='red'", [(23, 60, "ff8080"), (26, 60, "000000")]), ("stroke='red' stroke-width='10' stroke-opacity='.5'", [(20, 60, "ff8080"), (28, 60, "800000")]),
+        ("stroke='red' stroke-width='10' fill='none' stroke-miterlimit='1.5'", [(20, 60, "ff0000"), (60, 60, "ffffff")]),
+        // As a whole: the fill doesn't show through the stroke.
+        ("stroke='red' stroke-width='10' opacity='.5'", [(20, 60, "ff8080"), (28, 60, "ff8080"), (60, 60, "808080")]),
+        // No room is left in the middle.
+        ("stroke='red' stroke-width='60'", [(60, 60, "ff0000"), (2, 2, "ff0000"), (110, 110, "ff0000")]),
+        ("stroke='red' stroke-width='10' transform='scale(1 .5)'", [(28, 30, "ff0000"), (60, 13, "ff0000"), (60, 17, "000000")]),
+    ]
+
+    @Test(arguments: strokes.indices)
+    func aRectanglesStrokeIsDrawn(index: Int) throws {
+        let (attributes, colors) = Self.strokes[index]
+        let image = try #require(Self.image(TestLogo.file("<rect x='20' y='20' width='50' height='50' \(attributes)/>")))
+        for (x, y, color) in colors {
+            let drawn = try Self.color(image, x, y)
+            #expect(try Self.near(drawn, color), "\(attributes) at \(x), \(y): \(drawn)")
+        }
+    }
+
+    /// Whether each part of two colours is within 6 of the other.
+    private static func near(_ one: String, _ other: String) throws -> Bool {
+        let (one, other) = (try #require(Int(one, radix: 16)), try #require(Int(other, radix: 16)))
+        return [16, 8, 0].allSatisfy { abs(one >> $0 & 0xFF - other >> $0 & 0xFF) <= 6 }
+    }
+
+    /// A group's stroke is on each rectangle in it. One with no width has none, as SVG has it.
+    @Test func aGroupsStrokeIsOnItsRectangles() throws {
+        let body = "<g stroke='red' stroke-width='10' fill='none'><rect x='20' y='20' width='50' height='50'/><rect x='90' width='0' height='100'/></g>"
+        let image = try #require(Self.image(TestLogo.file(body)))
+        #expect(try Self.color(image, 24, 60) == "ff0000" && Self.color(image, 108, 60) == "ffffff")
+    }
+
+    /// Any other stroke that would show refuses the file, and so does a value the reader doesn't know, also where nothing is stroked.
+    @Test(arguments: [
+        "<path stroke='red' d='M0 0h9v9H0z'/>", "<polygon stroke='red' points='0 0 9 0 9 9'/>", "<circle stroke='red' r='9'/>", "<ellipse stroke='red' rx='9' ry='5'/>",
+        "<g stroke='red'><circle r='9'/></g>", "<g stroke='red' stroke-width='0'><circle r='9' stroke-width='1'/></g>",
+        "<rect width='9' height='9' stroke='red' stroke-linejoin='round'/>", "<rect width='9' height='9' stroke='red' stroke-linejoin='bevel'/>",
+        "<rect width='9' height='9' stroke='red' stroke-miterlimit='1.4'/>", "<rect width='9' height='9' stroke='red' stroke-dasharray='1'/>",
+        "<rect width='9' height='9' stroke='red' stroke-width='1e6'/>", "<g stroke='a'/>", "<g stroke=''/>", "<g stroke='currentColor'/>", "<g stroke-width='-1'/>", "<g stroke-width='1%'/>",
+        "<g stroke-width='a'/>", "<g stroke-opacity='a'/>", "<g stroke-linejoin='arcs'/>", "<g stroke-linecap='a'/>", "<g stroke-miterlimit='.5'/>", "<g stroke-miterlimit='a'/>",
+        "<g vector-effect='non-scaling-stroke'/>", "<defs stroke='red'/>",
+    ])
+    func anyOtherStrokeRefusesTheFile(body: String) {
+        #expect(CompanyLogoFile(TestLogo.file(Self.shape + body)) == nil)
+    }
+
+    // MARK: Gzip
+
+    /// `data` as a gzip file, with what `flags` say comes before its bytes.
+    static func gzipped(_ data: Data, flags: UInt8 = 0, extra: [UInt8] = [], length: Int? = nil) throws -> Data {
+        let count = UInt32(truncatingIfNeeded: length ?? data.count)
+        return try Data([0x1F, 0x8B, 8, flags, 0, 0, 0, 0, 0, 0xFF] + extra) + (data as NSData).compressed(using: .zlib)
+            // The checksum isn't read.
+            + Data([0, 0, 0, 0]) + Data((0..<4).map { UInt8(truncatingIfNeeded: count >> ($0 * 8)) })
+    }
+
+    @Test func aGzippedFileIsRead() throws {
+        for (flags, extra) in [(0, []), (8, Array("a.svg\0".utf8)), (4, [3, 0, 1, 2, 3]), (2, [9, 9]), (0x1E, [1, 0, 7] + Array("a\0b\0".utf8) + [9, 9])] as [(UInt8, [UInt8])] {
+            let image = try #require(Self.image(Self.gzipped(TestLogo.square, flags: flags, extra: extra)), "Flags \(flags)")
+            #expect(try Self.color(image, 60, 60) == "00cc33")
+        }
+    }
+
+    /// 24 MiB of spaces in a logo are about 24 KB packed. No more than the limit is unpacked, also of one that says it is small.
+    @Test func aGzippedFileThatUnpacksToMoreThanTheLimitIsRefused() throws {
+        func file(_ count: Int) -> Data { TestLogo.square + Data(repeating: 0x20, count: count - TestLogo.square.count) }
+        let limit = CompanyLogoFile.byteLimit
+        #expect(try Self.read(Self.gzipped(file(limit))) != nil)
+        #expect(try Self.read(Self.gzipped(file(limit + 1))) == nil)
+        let large = file(24 << 20)
+        for length in [nil, limit, TestLogo.square.count, 1 << 32] {
+            let packed = try Self.gzipped(large, length: length)
+            #expect(packed.count < limit)
+            #expect(Self.read(packed) == nil)
+        }
+    }
+
+    @Test func aDamagedGzipFileIsRefused() throws {
+        let whole = try Self.gzipped(TestLogo.square)
+        for count in 2..<whole.count { #expect(CompanyLogoFile(whole.prefix(count)) == nil, "The first \(count) bytes") }
+        #expect(CompanyLogoFile(whole + Data([0])) == nil, "More after it")
+        #expect(try CompanyLogoFile(Self.gzipped(whole)) == nil, "Packed twice")
+        #expect(try CompanyLogoFile(Self.gzipped(TestLogo.square, flags: 0x20)) == nil, "A flag nobody knows")
+        for (flags, extra) in [(4, [0xFF, 0xFF]), (8, []), (0x10, [])] as [(UInt8, [UInt8])] {
+            #expect(CompanyLogoFile(Data([0x1F, 0x8B, 8, flags, 0, 0, 0, 0, 0, 0xFF] + extra + [UInt8](repeating: 1, count: 20))) == nil, "Flags \(flags)")
         }
     }
 
@@ -259,6 +644,19 @@ struct CompanyLogoFileTests {
         "<g transform='scale(.3 1.2)'><circle cx='150' cy='40' r='38'/><polygon transform='rotate(-20)' points='100,60 200,90 120,130' fill='red'/></g>",
         "<g opacity='.6'><rect x='10' y='10' width='60' height='60' fill='red'/><circle cx='60' cy='60' r='30' fill='blue'/></g>"
             + "<ellipse cx='30' cy='70' rx='25' ry='15' fill='lime' fill-opacity='.3'/>",
+        // Clips in groups that are turned and slanted, one within another, and one turned itself. The transforms are on groups
+        // of their own: with both on one element the system leaves the clip where it was, and SVG has it move.
+        "<defs><clipPath id='a'><rect x='20' y='15' width='50' height='60'/></clipPath>"
+            + "<clipPath id='b'><path transform='rotate(30 50 50)' d='M30 30h45v40h-45z'/></clipPath></defs>"
+            + "<g transform='rotate(20 50 50)'><g clip-path='url(#a)'><circle cx='50' cy='50' r='45' fill='teal'/>"
+            + "<g transform='matrix(1 .2 .4 1 -10 -5)'><g clip-path='url(#b)'><rect width='100' height='100' fill='red'/></g></g></g></g>",
+        "<defs><linearGradient id='a' x1='.1' y1='20%' x2='.9' y2='.7' gradientTransform='rotate(20 .5 .5)'><stop offset='.1' stop-color='red'/>"
+            + "<stop offset='.4' stop-color='#fa0'/><stop offset='90%' stop-color='navy'/></linearGradient></defs>"
+            + "<polygon fill='url(#a)' points='5 5 95 20 80 90 15 75'/>",
+        "<defs><radialGradient id='a' cx='40' cy='45' r='50' gradientUnits='userSpaceOnUse' gradientTransform='matrix(1 .2 -.3 .8 9 5)'><stop stop-color='yellow'/>"
+            + "<stop offset='.5' stop-color='teal'/><stop offset='1' stop-color='#102'/></radialGradient></defs>"
+            + "<g transform='rotate(15 50 50)'><ellipse cx='50' cy='50' rx='45' ry='30' fill='url(#a)'/></g>",
+        "<g transform='matrix(1 .3 .4 .8 -5 0)'><rect x='20' y='20' width='50' height='45' fill='teal' stroke='navy' stroke-width='9'/></g>",
     ])
     func aDrawingIsTheSystemsOwn(rule: String, body: String) throws {
         let file = TestLogo.file(body, root: "fill-rule='\(rule)'")
@@ -361,15 +759,14 @@ struct CompanyLogoFileTests {
         "<path d=''><g/></path>",
         // Attributes
         "<rect onload='a()'/>", "<g onclick='a()'/>", "<g href='#a'/>", "<g xlink:href='https://logo.example/'/>",
-        "<g style='fill:#fff'/>", "<g stroke='#fff'/>", "<g filter='a'/>",
+        "<g style='fill:#fff'/>", "<g filter='a'/>",
         "<g clip-path='a'/>", "<g mask='a'/>", "<g xml:base='https://logo.example/'/>", "<g xmlns='http://www.w3.org/1999/xhtml'/>",
-        "<g xmlns:a='http://www.w3.org/1999/xhtml'/>", "<g data-a='a'/>", "<rect rx='9'/>", "<path points='0,0'/>",
+        "<g xmlns:a='http://www.w3.org/1999/xhtml'/>", "<rect rx='9'/>", "<path points='0,0'/>",
         "<title fill='#fff'>a</title>", "<defs fill='#fff'/>", "<g ID='a'/>",
         "<circle rx='9'/>", "<circle r='-1'/>", "<circle r='50%'/>", "<circle r='1e999'/>", "<circle r='1e5'/>", "<ellipse r='9'/>",
         "<ellipse rx='9'/>", "<ellipse ry='9'/>", "<ellipse rx='9' ry='-1'/>", "<ellipse rx='9' ry='auto'/>", "<circle><g/></circle>",
         "<g opacity=''/>", "<g opacity='50%'/>", "<g opacity='a'/>", "<g opacity='.5 .5'/>", "<g opacity='1e999'/>",
         "<g fill-opacity='inherit'/>", "<rect fill-opacity='.5a'/>", "<defs opacity='.5'/>", "<title opacity='.5'/>",
-        "<g stroke-width='0'/>", "<g stroke-opacity='0'/>",
         // Transforms, among them some that can't be undone or that lose the numbers they are added to
         "<title transform='scale(2)'>a</title>", "<defs transform='scale(2)'/>", "<g transform='skewX(9)'/>", "<g transform='skewY(9)'/>",
         "<g transform='none'/>", "<g transform='Scale(2)'/>", "<g transform='scale'/>", "<g transform='scale()'/>", "<g transform='scale(2'/>",
@@ -392,7 +789,10 @@ struct CompanyLogoFileTests {
         "<g id='&#x75;rl(#a)'/>", "<g id='url(\u{301}'/>", "<g caf\u{E9}='a'/>", "<caf\u{E9}/>",
         // Colours and rules
         "<g fill='Red'/>", "<g fill='grey'/>", "<g fill='orange'/>", "<g fill='transparent'/>", "<g fill='BLACK'/>", "<g fill='#ff'/>", "<g fill='#ffff'/>", "<g fill='#ffffffff'/>",
-        "<g fill='#ggg'/>", "<g fill='#+12'/>", "<g fill='rgb(0,0,0)'/>", "<g fill='currentColor'/>", "<g fill='inherit'/>",
+        "<g fill='#ggg'/>", "<g fill='#+12'/>", "<g fill='rgb(0,0)'/>", "<g fill='rgb(0,0,256)'/>", "<g fill='rgb(-1,0,0)'/>", "<g fill='rgb(0,0,.5)'/>",
+        "<g fill='rgb(0%,0%,0%)'/>", "<g fill='rgb(0,0,0,0)'/>", "<g fill='rgb(0,0,0) a'/>", "<g fill='rgba(0,0,0,1)'/>", "<g fill='currentColor'/>", "<g fill='inherit'/>",
+        "<g fill='rgb(200-0-0)'/>", "<g fill='rgb(200,30 40)'/>", "<g fill='rgb(200 30 40)'/>", "<g fill='rgb(0,,0,0)'/>", "<g fill='rgb(,0,0,0)'/>",
+        "<g fill='rgb(0,0,0,)'/>", "<g fill='rgb(0,0,0'/>", "<g fill='rgb(+1,0,0)'/>", "<g fill='rgb(1e1,0,0)'/>", "<g fill='rgb(1.0,0,0)'/>",
         "<g fill=''/>", "<g fill='#fff '/>", "<g fill='#\u{FF11}\u{FF11}\u{FF11}'/>", "<g fill-rule='inherit'/>",
         // Path commands and numbers
         "<path d='S9 9 9 0'/>", "<path d='T9 9'/>", "<path d='A9 9 0 0 1 9 9'/>", "<path d='M0 0S9 9 9'/>", "<path d='M0 0T9'/>",
@@ -426,8 +826,8 @@ struct CompanyLogoFileTests {
         }
         for root in ["width='1e999'", "height='nan'", "width='auto'", "x='url(#a)'", "onload='a()'", "style='a'", "version='\u{E9}'",
                      "preserveAspectRatio='none'", "viewBox='0 0 9 9'", "xmlns:xlink='https://logo.example/'",
-                     "xmlns:a='https://logo.example/'", "href='https://logo.example/'",
-                     "transform='scale(2)'", "opacity='a'", "stroke-linejoin='round'"] {
+                     "a:b='c' xmlns:a='https://logo.example/'", "href='https://logo.example/'",
+                     "transform='scale(2)'", "opacity='a'", "stroke-linejoin='a'"] {
             #expect(CompanyLogoFile(TestLogo.file(Self.shape, root: root)) == nil, "\(root)")
         }
         let namespace = "xmlns='http://www.w3.org/2000/svg'"
@@ -657,13 +1057,16 @@ struct CompanyLogoFileTests {
         }
     }
 
-    /// One of each thing the limit is checked at: 9 elements, 3 transforms, and 11 commands and 3 points.
+    /// One of each thing the limit is checked at: 15 elements, 4 transforms, 11 commands and 3 points, and the uses of a clip and a
+    /// gradient.
     private static let checked = TestLogo.file(
         "<g opacity='.5' transform='translate(1) scale(1) rotate(0)'>" + shape
             + "<path d='M0 0H90V90L0 90 5 80Q9 9 9 0T9 9C1 1 2 2 9 0S2 2 9 0A5 5 0 0 1 0 0z'/></g>"
-            + "<polygon points='0 0 9 0 9 9'/><circle r='9'/><ellipse rx='9' ry='5'/><title>a</title><defs/>")
+            + "<polygon points='0 0 9 0 9 9'/><circle r='9'/><ellipse rx='9' ry='5'/><title>a</title>"
+            + "<defs><clipPath id='a'>" + shape + "</clipPath></defs><g clip-path='url(#a)'/>"
+            + "<linearGradient id='b' gradientTransform='scale(1)'><stop/></linearGradient><rect width='9' height='9' stroke='red' fill='url(#b)'/>")
 
-    private static let readingChecks = 9 + 3 + 11 + 3
+    private static let readingChecks = 15 + 4 + 11 + 3 + 1 + 1
     /// One before each row of the canvas, 4 for each of the drawing's, and one at the end.
     private static let drawingChecks = CompanyLogoFile.side * 4 + 1
 
@@ -741,6 +1144,56 @@ struct CompanyLogoFileTests {
             ("marks in a transform", "<g transform='\(marks)'/>"), ("marks in an opacity", "<g opacity='\(marks)'/>"),
         ]
         try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-faded.txt")
+    }
+
+    /// The same for clips and attributes that are ignored.
+    @Test func theCostliestClippedFilesDoLittleBetweenTwoChecks() throws {
+        func times(_ count: Int, _ text: String) -> String { String(repeating: text, count: count) }
+        let shape = Self.shape
+        let clip = "<clipPath id='a'><rect width='100' height='100'/></clipPath>"
+        let faint = "<rect width='100' height='100' opacity='.01' clip-path='url(#a)'/>"
+        let nested = times(29, "<g opacity='.9' clip-path='url(#a)'>" + faint) + faint + times(29, "</g>")
+        let marks = times(3_800, "\u{345}\u{35D}\u{35C}\u{315}\u{301}\u{316}\u{321}\u{334}"), id = times(30_000, "a")
+        let files = [
+            ("a clip on each shape", clip + times(1_700, faint)), ("clips in clips under layers", clip + times(33, nested)),
+            ("the most lines under clips", clip + Self.farCurves(CompanyLogoFile.lineLimit / 128 - 130) + times(33, nested)),
+            ("turned clips", clip + times(990, "<g transform='rotate(1)' clip-path='url(#a)'>\(shape)</g>")),
+            ("clips on nothing", clip + times(1_990, "<g clip-path='url(#a)'/>")),
+            ("a long name", clip.replacing("'a'", with: "'\(id)'") + "<g clip-path='url(#\(id))'>\(shape)</g>"),
+            ("data attributes", "<g " + (0..<9_000).map { "data-\($0)=''" }.joined(separator: " ") + ">\(shape)</g>"),
+            ("marks in a data attribute", "<g data-a='\(marks)'>\(shape)</g>"), ("marks in a clip-path", "<g clip-path='url(#\(marks))'/>"),
+            ("marks in names of clips", "<clipPath id='\(marks)'>\(shape)</clipPath>\(shape)"),
+        ]
+        try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-clipped.txt")
+    }
+
+    /// The same for gradients and strokes. What each adds to a row is taken from the lines a file has left.
+    @Test func theCostliestGradientsAndStrokesDoLittleBetweenTwoChecks() throws {
+        func times(_ count: Int, _ text: String) -> String { String(repeating: text, count: count) }
+        let faint = "<rect width='100' height='100' opacity='.01'/>", most = CompanyLogoFile.lineLimit / (CompanyLogoFile.gradientLines + 4)
+        let layers = times(28, times(29, "<g opacity='.9'>" + faint) + faint + times(29, "</g>"))
+        // So short that each pixel is somewhere else among the stops.
+        let stops = (1...CompanyLogoFile.stopLimit).map { "<stop offset='\($0)e-3' stop-opacity='.5'/>" }.joined()
+        let linear = "<linearGradient id='a' x2='.013' y2='.007' spreadMethod='repeat'>\(stops)</linearGradient>"
+        let radial = "<radialGradient id='a' r='.013' fx='.505' spreadMethod='reflect'>\(stops)</radialGradient>"
+        let stroked = "<rect x='1' y='1' width='98' height='98' opacity='.5' stroke='red'/>"
+        let marks = times(16_000, "\u{345}\u{35D}\u{35C}\u{315}")
+        let files = [
+            ("linear gradients", linear + times(most, Self.filled)), ("radial gradients", radial + times(most, Self.filled)),
+            ("radial gradients in layers", radial + times(29, "<g opacity='.9'>" + Self.filled) + Self.filled + times(29, "</g>") + layers),
+            ("radial gradients on many lines", radial + times(most / 2, Self.filled) + Self.farCurves((CompanyLogoFile.lineLimit / 2 - 4_000) / 128) + layers),
+            ("a gradient in the box around the most lines", linear + Self.farCurves(CompanyLogoFile.lineLimit / 128 - 70).replacing("<path", with: "<path fill='url(#a)'")),
+            ("gradients that take another's stops", (0..<1_700).map { "<linearGradient id='g\($0)' href='#a'/>" }.joined() + linear
+                + (0..<most).map { "<rect width='100' height='100' fill='url(#g\($0))'/>" }.joined()),
+            ("a gradient's transforms", "<linearGradient id='a' gradientTransform='" + times(12_000, "rotate(1)") + "'><stop/></linearGradient>" + times(most, Self.filled)),
+            ("a long name", "<linearGradient id='\(times(60_000, "a"))'><stop/></linearGradient><g fill='url(#\(times(60_000, "a")))'>" + times(most, Self.shape) + "</g>"),
+            ("strokes in layers", times((CompanyLogoFile.lineLimit - 4_000) / (CompanyLogoFile.strokeLines + 14), stroked) + layers),
+            ("strokes in layers in layers", times(4, times(29, "<g opacity='.9'>" + stroked) + stroked + times(29, "</g>")) + layers),
+            ("marks in a stroke", "<g stroke='\(marks)'/>"), ("marks in a dash", "<g stroke-dasharray='\(marks)'/>"),
+            ("marks in a stop", "<linearGradient><stop stop-color='\(marks)'/></linearGradient>"),
+            ("marks in a gradient's name", "<linearGradient id='\(marks)'><stop/></linearGradient>" + Self.shape),
+        ]
+        try Self.expectLittleBetweenChecks(files, named: "company-logo-costs-painted.txt")
     }
 
     /// The time a plain loop takes to put `count` pixels on others, as the end of a layer does: the slowest work counted.

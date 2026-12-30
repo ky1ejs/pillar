@@ -167,8 +167,8 @@ extension MailModelTests {
         "https://example.com/", "https://example.com/apple-touch-icon.png", "https://example.com/favicon.ico",
         "https://fernway.example/apple-touch-icon.png",
         "https://files.example.com/brackenbury/logo.svg", "https://files.example.com/tidewell/logo.svg",
-        // Its page names the icon at a host below it.
-        "https://images.quillfeather.example/files/book.jpg?width=180",
+        // Its page names the icon at a host below it, at 32 pixels, and it is asked for at 180 (decision 0179).
+        "https://images.quillfeather.example/files/book.jpg?crop=center&height=180&v=7&width=180",
         "https://quillfeather.example/", "https://quillfeather.example/apple-touch-icon.png",
         "https://quillfeather.example/favicon.ico",
     ]

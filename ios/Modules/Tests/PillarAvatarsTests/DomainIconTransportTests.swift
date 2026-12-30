@@ -42,12 +42,13 @@ struct DomainIconTransportTests {
         let base: String
         private let transport: RemoteImageFetcher.SessionTransport
 
-        init(base: String, byteLimit: Int = DomainIconFetcher.byteLimit, proxy: [AnyHashable: Any]? = nil) {
+        init(base: String, byteLimit: Int = DomainIconFetcher.byteLimit, takesGzip: Bool = false,
+             proxy: [AnyHashable: Any]? = nil) {
             self.base = base
             let configuration = RemoteImageFetcher.configuration(timeLimit: 60)
             configuration.connectionProxyDictionary = proxy
             transport = RemoteImageFetcher.SessionTransport(
-                configuration: configuration, byteLimit: byteLimit, followsRedirects: false)
+                configuration: configuration, byteLimit: byteLimit, followsRedirects: false, takesGzip: takesGzip)
         }
 
         func open(_ request: URLRequest, trackers: TrackerHosts) async throws
@@ -73,22 +74,27 @@ struct DomainIconTransportTests {
         #expect(listener.asked.hasPrefix("GET /favicon.ico "), "The second path wasn't asked: \(listener.asked)")
     }
 
-    /// Decision 0135: a company's logo is fetched on the app's own transport, as it is. One sent compressed is refused, and
-    /// so is one too large, of which the transport passes on no more than the limit.
-    @Test func aLogoIsTakenOnlyUncompressedAndSmall() async throws {
+    /// Decisions 0135 and 0185: a company's logo is fetched on the app's own transport, as it is or gzipped, whether or not the
+    /// server says so. One sent in another way is refused, and so is one too large or that unpacks to too much, of which the
+    /// transport passes on no more than the limit.
+    @Test func aLogoIsTakenOnlySmallAndPlainOrGzipped() async throws {
         let logo = TestLogo.square, large = logo + Data(repeating: 0x20, count: CompanyLogoFile.byteLimit)
-        // Unpacked, this is the logo, so only the header refuses it.
-        let gzip = try Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]) + (logo as NSData).compressed(using: .zlib) as Data
-        for (headers, body, isTaken) in [("", logo, true), ("Content-Encoding: gzip\r\n", gzip, false),
-                                         ("Content-Encoding: other\r\n", logo, false), ("", large, false)] {
+        let gzip = try CompanyLogoFileTests.gzipped(logo)
+        // 24 MiB, in about 24 KB.
+        let bomb = try CompanyLogoFileTests.gzipped(logo + Data(repeating: 0x20, count: 24 << 20))
+        let said = "Content-Encoding: gzip\r\n"
+        for (headers, body, isTaken) in [("", logo, true), (said, gzip, true), ("", gzip, true), (said, bomb, false), ("", bomb, false),
+                                         (said, logo, false), ("Content-Encoding: other\r\n", logo, false),
+                                         ("Content-Encoding: gzip, gzip\r\n", gzip, false), ("", large, false)] {
             let listener = try await BodyListener(headers: headers + "Content-Type: image/svg+xml\r\n", body: body)
             defer { listener.stop() }
-            let site = LoopbackSite(base: "http://127.0.0.1:\(listener.port)", byteLimit: CompanyLogoFile.byteLimit)
+            let site = LoopbackSite(
+                base: "http://127.0.0.1:\(listener.port)", byteLimit: CompanyLogoFile.byteLimit, takesGzip: true)
             let url = try #require(URL(string: "https://files.example.com/logo.svg"))
             let isLogo = try await DomainIconFetcher(transport: site, trackers: trackers).logo(at: url) != nil
             #expect(isLogo == isTaken, "\(headers) \(body.count)")
             #expect(listener.asked.hasPrefix("GET /logo.svg "))
-            guard body.count > CompanyLogoFile.byteLimit else { continue }
+            guard body == large || (body == bomb && headers == said) else { continue }
             // The fetch and the reader refuse as large a file too, so the transport's own limit is checked by itself.
             let (_, passedOn) = try await site.open(URLRequest(url: url), trackers: trackers)
             var read = 0
@@ -97,6 +103,17 @@ struct DomainIconTransportTests {
             }
             #expect(read <= CompanyLogoFile.byteLimit, "Passed on \(read) bytes")
         }
+    }
+
+    /// An icon still has to come as it is.
+    @Test func aGzippedIconIsRefused() async throws {
+        let listener = try await BodyListener(
+            headers: "Content-Encoding: gzip\r\nContent-Type: image/png\r\n",
+            body: CompanyLogoFileTests.gzipped(TestIcon.png(64, 64)))
+        defer { listener.stop() }
+        let fetcher = DomainIconFetcher(
+            transport: LoopbackSite(base: "http://127.0.0.1:\(listener.port)"), trackers: trackers)
+        #expect(try await fetcher.icon(for: "shop.example.com") == nil)
     }
 
     /// Decision 0161: on the app's own transport, a page far longer than either limit is read up to the icon it names, which
@@ -130,7 +147,7 @@ struct DomainIconTransportTests {
         func fetch() async throws -> Data? {
             switch type {
             case "image/png": try await fetcher.icon(for: "example.com")
-            case "text/html": try await fetcher.iconNamedByHomePage(of: "example.com", hasAnswered: true)
+            case "text/html": try await fetcher.iconNamedByHomePage(of: "example.com", hasAnswered: true)?.data
             default: try await fetcher.logo(at: #require(URL(string: "https://files.example.com/logo.svg")))
             }
         }

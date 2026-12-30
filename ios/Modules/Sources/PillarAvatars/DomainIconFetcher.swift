@@ -30,12 +30,12 @@ public struct DomainIconFetcher: Sendable {
     /// The app's own, which hands redirects back for `redirect(_:from:mainDomain:)` to judge.
     public static let live = DomainIconFetcher(
         transport: sessionTransport(byteLimit: byteLimit),
-        logoTransport: sessionTransport(byteLimit: CompanyLogoFile.byteLimit))
+        logoTransport: sessionTransport(byteLimit: CompanyLogoFile.byteLimit, takesGzip: true))
 
-    private static func sessionTransport(byteLimit: Int) -> RemoteImageFetcher.SessionTransport {
+    private static func sessionTransport(byteLimit: Int, takesGzip: Bool = false) -> RemoteImageFetcher.SessionTransport {
         RemoteImageFetcher.SessionTransport(
             configuration: RemoteImageFetcher.configuration(timeLimit: timeLimit), byteLimit: byteLimit,
-            followsRedirects: false)
+            followsRedirects: false, takesGzip: takesGzip)
     }
 
     private let transport: any RemoteImageTransport
@@ -125,16 +125,34 @@ public struct DomainIconFetcher: Sendable {
 
     private static func url(_ path: String, at host: String) -> URL? { URL(string: "https://\(host)\(path)") }
 
+    /// An icon that a home page names.
+    struct NamedIcon {
+        /// What came of the larger size asked for before this icon.
+        enum LargerSize {
+            /// It is this icon, or the page's address sets no small size.
+            case settled
+            /// The site has none.
+            case refused
+            /// The network or the site failed, so there may be one.
+            case unanswered
+        }
+
+        /// As `DomainIconImage` keeps it.
+        let data: Data
+        let largerSize: LargerSize
+    }
+
     /// The most icons named by one page that are asked for.
     private static let namedIconLimit = 2
 
-    /// The icon that the home page of `mainDomain` names, as `icon(for:)` gives one and throwing as it does. The page is
+    /// The icon that the home page of `mainDomain` names, or nil, throwing as `icon(for:)` does. The page is
     /// untrusted: `HomePageReader` reads its start, and an icon is asked for only at the company's own hosts. The one with
-    /// the most pixels an avatar can use comes first, and one that fails doesn't keep the next from being tried.
+    /// the most pixels an avatar can use comes first, and one that fails doesn't keep the next from being tried. One whose
+    /// address sets a small size is asked for at a larger one first (decision 0179).
     /// `hasAnswered` says that the site has just answered, so exists.
     func iconNamedByHomePage(
         of mainDomain: String, hasAnswered: Bool, beforeRequest: () throws -> Void = {}
-    ) async throws -> Data? {
+    ) async throws -> NamedIcon? {
         guard mayAsk(mainDomain), let trackers, suffixes()?.mainDomain(of: mainDomain) == mainDomain,
               let home = Self.url("/", at: mainDomain) else { return nil }
         let page = try await answer(
@@ -153,21 +171,50 @@ public struct DomainIconFetcher: Sendable {
                   !known.contains(url), !named.contains(url) else { continue }
             named.append(url)
         }
-        var hasFailed = false
+        var hasFailed = false, asked = Set(known), largerSize = NamedIcon.LargerSize.settled
         for url in named {
-            do {
-                if let body = try await body(at: url, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
-                                             answered: [mainDomain, Self.host(page.url)], isNamedBySite: true,
-                                             trackers: trackers, beforeRequest: beforeRequest),
-                   let icon = await DomainIconImage.decoded(from: body) {
-                    return icon
+            for address in [Self.atLargerSize(url), url].compactMap(\.self) where asked.insert(address).inserted {
+                do {
+                    if let body = try await body(at: address, over: transport, limit: Self.byteLimit, mainDomain: mainDomain,
+                                                 answered: [mainDomain, Self.host(page.url)], isNamedBySite: true,
+                                                 trackers: trackers, beforeRequest: beforeRequest),
+                       let icon = await DomainIconImage.decoded(from: body) {
+                        return NamedIcon(data: icon, largerSize: largerSize)
+                    }
+                    if address != url, largerSize == .settled { largerSize = .refused }
+                } catch NoAnswer.failed {
+                    if address != url { largerSize = .unanswered }
+                    // The site never gave the larger address out, so only its own says whether the icon can be had. If both
+                    // are the same, the page named it.
+                    if named.contains(address) { hasFailed = true }
                 }
-            } catch NoAnswer.failed {
-                hasFailed = true
             }
         }
         if hasFailed { throw NoAnswer.namedIconFailed }
         return nil
+    }
+
+    /// The width and height asked for in place of a smaller one. Shops commonly have an icon at this size, and it is enough for
+    /// `DomainIconImage.keptSide`.
+    private static let largerSide = 180
+    /// What names a width or a height in a query, in lower case only.
+    private static let sideNames: Set<Substring> = ["width", "height", "w", "h"]
+
+    /// `url` with each width and height in its query that is under `largerSide` raised to that, and nothing else changed. Nil if
+    /// it has none, so for any that isn't a whole number from 1, in digits alone.
+    static func atLargerSize(_ url: URL) -> URL? {
+        let address = url.absoluteString
+        guard let mark = address.firstIndex(of: "?") else { return nil }
+        let start = address.index(after: mark)
+        var isLarger = false
+        let query = address[start...].split(separator: "&", omittingEmptySubsequences: false).map { part -> Substring in
+            let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2, sideNames.contains(pair[0]), pair[1].utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+                  let side = Int(pair[1]), 1..<largerSide ~= side else { return part }
+            isLarger = true
+            return "\(pair[0])=\(largerSide)"
+        }
+        return isLarger ? URL(string: address[..<start] + query.joined(separator: "&")) : nil
     }
 
     private static func isHTML(_ response: HTTPURLResponse) -> Bool {
@@ -305,7 +352,8 @@ public struct DomainIconFetcher: Sendable {
         }
         // A cancelled stream ends as a finished one does.
         try Task.checkCancellation()
-        // Fewer bytes than declared, which is -1 if nothing was: cut short on the way, so not what the site has to give.
+        // Fewer bytes than declared, which is -1 if nothing was or the body came gzipped: cut short on the way, so not what the
+        // site has to give.
         guard data.count >= declared else { throw NoAnswer.failed }
         return data
     }
@@ -357,6 +405,15 @@ enum DomainIconImage {
         await withCheckedContinuation { decoded in
             queue.async { decoded.resume(returning: autoreleasepool { decode(data) }) }
         }
+    }
+
+    /// The width and height of `data`'s image, read from its header.
+    static func size(of data: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return (width, height)
     }
 
     /// `data`'s largest image as a PNG of at most 120 pixels a side. Nil unless it is one `DomainIconFile` takes and it
