@@ -510,6 +510,8 @@ struct CompanyLogoFile {
                 guard ["userSpaceOnUse", nil].contains(attributes["clipPathUnits"]) else { return nil }
                 // It is placed by what names it, not by what it is in.
                 (element.kind, element.isDrawn, element.map) = (.clipPath, false, rootMap)
+                // Only `clips()` knows where that is, and checks it there.
+                element.map?.checksReach = false
                 (element.id, element.corners) = (id, nil)
                 return element
             case "title", "desc":
@@ -668,6 +670,8 @@ struct CompanyLogoFile {
         /// The same six with every part of every sum counted as positive: what rounding may have lost grows with these,
         /// also where large parts cancelled.
         private var sizes = (a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0)
+        /// False only for points that are checked once they are placed for good, and not drawn before.
+        var checksReach = true
 
         init?(viewBox text: String) {
             var text = Characters(text)
@@ -717,7 +721,7 @@ struct CompanyLogoFile {
             guard sizes.a * abs(x) + sizes.c * abs(y) + sizes.e <= sumLimit,
                   sizes.b * abs(x) + sizes.d * abs(y) + sizes.f <= sumLimit else { return nil }
             let (x, y) = (a * x + c * y + e, b * x + d * y + f)
-            guard abs(x) <= reach, abs(y) <= reach else { return nil }
+            guard !checksReach || abs(x) <= reach && abs(y) <= reach else { return nil }
             return CGPoint(x: x, y: y)
         }
 

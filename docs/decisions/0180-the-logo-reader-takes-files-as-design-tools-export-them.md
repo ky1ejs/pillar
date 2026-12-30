@@ -26,7 +26,7 @@
 
 ## Bounds
 
-No bound is new. A clip's rectangle, and each use of one, counts its lines among the file's 350,000, and its corners must be within 0135's reach. Each use is a check of the time limit. Names are compared as bytes.
+No bound is new. A clip's rectangle, and each use of one, counts its lines among the file's 350,000, and its corners must be within 0135's reach once the clip is placed where it is used. Each use is a check of the time limit. Names are compared as bytes.
 
 **Measured cost** (2026-12-29, an optimised build on the Mac Studio, other work running, load average about 25). Of 3 hand-made files and 286 random mixes of clips, groups, faint shapes and far curves, the slowest took 0.30 seconds, and 0156's costliest file 0.31. The hand-made ones took 0.20 to 0.29 at background priority. One peaked at 50 MB. No iPhone was measured.
 
@@ -46,17 +46,17 @@ A logo the reader refused is kept as "none", like that of a company that publish
 | What the phone knows of the main domain | With this update |
 |---|---|
 | No picture | A new round at once, as 0174's update gave: up to three lookups, each asking for all of it |
-| An icon, and no logo, though DNS never said there was no record | **The logo's record and its file, once.** Whatever comes of it, the inbox asks no more, and the icon stays until there is a logo |
+| An icon, and no logo, though DNS never said there was no record | **The logo's record and its file, once.** Whatever comes of it, the inbox asks no more, and the icon stays until there is a logo. If the request got no answer, an open asks again, at most once a day until there is one (0174) |
 | An icon, and DNS said there was no record | Nothing |
 | A logo, or an icon and a logo not known yet | Nothing |
 
-**What it costs.** Each company in the inbox without a picture sees up to a first run's requests, and those with an icon and a record see one, for the file. A record that names no file, or a file that is gone, is asked for again too, since the store can't tell these from a refused file.
+**What it costs.** Each company in the inbox without a picture sees up to a first run's requests, and those with an icon and a record see one, for the file, and one more on each day an open asks again. A record that names no file, or a file that is gone, is asked for again too, since the store can't tell these from a refused file.
 
 **Alternatives.** Taking any shape as a clip needs a mask for each, with a cost of its own. Ignoring a clip as large as the drawing and refusing every other is simpler, but it needs the same reading of the rectangle, and refuses clips that cut. Keeping why a logo was refused would spare the requests next time. It doesn't help for those kept already.
 
 ## Limits
 
 - A company that was once without a record, then published a logo that was refused, and that has an icon, isn't asked again. Nor is one with an icon whose logo couldn't be looked up; an open asks for that one (0174).
-- `clip-path='none'`, a `transform` or `clip-rule` on or in a clip, and quotes in `url()` are refused.
+- `clip-path='none'`, a `transform` on a `clipPath` itself, `clip-rule` on any element, and quotes in `url()` are refused.
 
 **Reopen if.** Gradients or strokes are to be read, or a real logo has a clip of another shape.

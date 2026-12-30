@@ -244,6 +244,9 @@ struct CompanyLogoFileTests {
          [(59, 59)], [(60, 30), (30, 60)]),
         ("lines that add up with rounding", "<clipPath id='b'><path d='m.1 .1h49.7v49.7h-49.7v-49.7z'/></clipPath><g clip-path='url(#b)'>\(shape)</g>",
          [(30, 30)], [(61, 30), (30, 61)]),
+        ("in the large units of a group that scales down",
+         "<clipPath id='b'><rect width='20000' height='10000'/></clipPath><g transform='scale(.005)' clip-path='url(#b)'><rect width='20000' height='20000'/></g>",
+         [(5, 5), (118, 58)], [(5, 61), (118, 118)]),
     ]
 
     @Test(arguments: clips.indices)
@@ -293,6 +296,8 @@ struct CompanyLogoFileTests {
         // Too far away once it is placed
         "<clipPath id='b'><rect width='1000' height='1000'/></clipPath><g transform='scale(100)' clip-path='url(#b)'/>",
         "<g transform='translate(1e8)' clip-path='url(#a)'/>",
+        "<clipPath id='b'><rect width='20000' height='10000'/></clipPath><g clip-path='url(#b)'/>",
+        "<clipPath id='b'><rect width='1e12' height='9'/></clipPath>",
     ])
     func aClipThatIsNotOneRectangleInTheFileRefusesIt(body: String) {
         let start = "<defs><clipPath id='a'>\(Self.shape)</clipPath></defs><g clip-path='url(#a)'>\(Self.shape)</g>"

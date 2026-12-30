@@ -719,6 +719,18 @@ struct LookupAgainTests {
         #expect((await fixture.icons.logo(for: "news.shop.example") != nil) == (outcome == "read now"))
     }
 
+    /// With no answer, each day's open asks again, until there is one.
+    @Test func anOpenAsksAgainForARefusedLogoThatGotNoAnswer() async throws {
+        let store = try await storeFromMain(Self.withIcon(logo: "0", lookups: 1), newest: Schema.lookupsAgain)
+        let fixture = try Fixture(store: store)
+        defer { fixture.remove() }
+        fixture.fail([Self.logo])
+        try await fixture.sync(days: 3, openingEvery: 1)
+        fixture.answer(Self.logo) { .missing }
+        try await fixture.sync(days: 10, openingEvery: 1)
+        for asked in [Self.record, Self.logo] { #expect(fixture.days(asked) == [0, 1, 2, 4], "\(asked)") }
+    }
+
     /// One that DNS had no record for, one whose logo is there, and one whose logo wasn't known.
     @Test(arguments: [("0", 1), ("0", 3), ("1", 0), ("NULL", 0)])
     func anIconWithNoRefusedLogoAsksForNothing(logo: String, daysWithoutRecord: Int) async throws {
