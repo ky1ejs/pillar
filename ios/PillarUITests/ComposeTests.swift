@@ -474,7 +474,7 @@ final class ComposeTests: XCTestCase {
             // the window, so the window is no measure of it.
             let bar = send.frame.maxX - cancel.frame.minX
             // PILLAR-342: the attachment bar over the keyboard keeps to the sheet's column, the message end marker's
-            // width. At the largest size its line was once wider than the iPhone Duo's sheet, and its text clipped.
+            // width. At the largest size its line was once wider than the iPhone Duo's sheet, and drew past its edges.
             let attachmentBar = element(app, "compose-attachment-bar").frame
             let column = element(app, "compose-message-end").frame
             XCTAssertGreaterThanOrEqual(attachmentBar.minX, column.minX - 0.5,
@@ -1103,38 +1103,20 @@ final class ComposeTests: XCTestCase {
          "As Photos, beside it in the attachment bar"),
     ]
 
-    /// One "Text clipped" with no element, excepted once per audit, only in these states and only on the iPhone Duo
-    /// (its simulator's model identifier), where it comes once in each.
-    private static let duoClipWithNoElement = (
-        type: XCUIAccessibilityAuditType.textClipped, description: "Text clipped", states: ["write-light", "write-dark"],
-        onDevice: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4",
-        reason: "The attachment bar over the keyboard, from the audit's prediction of larger sizes (PILLAR-342). "
-            + "At the default size the bar's line, with Attach Test File, which only the fake-data mode has, nearly "
-            + "fills the Duo's 374 pt sheet, and the audit finds it clipped at the sizes it predicts. Removing Hide "
-            + "Keyboard, Attach Test File or the bar each clears it, as does the cursor in the subject, where the bar "
-            + "isn't shown; the form's scroll after the audit doesn't cause it. Launched at XXXL and at the largest "
-            + "accessibility size, where the bar is laid out at that size, the audit finds nothing")
-
     /// Runs the accessibility audit on the app as it is, in `state`, attaches what it found, and returns each issue
     /// `auditExceptions` doesn't list.
     @MainActor
     private func audit(_ app: XCUIApplication, _ state: String) throws -> [String] {
         var found: [String] = []
         var failed: [String] = []
-        var duoClips = 0
         // Every issue is taken here and judged below, so the test lists all of them, not only the first.
         try app.performAccessibilityAudit { issue in
             let name = issue.element.map { $0.identifier.isEmpty ? $0.label : $0.identifier } ?? ""
-            let listed = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
+            let excepted = Self.auditExceptions.contains { $0.type == issue.auditType && $0.element == name }
                 || Self.stateAuditExceptions.contains {
                     $0.type == issue.auditType && $0.element == name && $0.description == issue.compactDescription
                         && $0.states.contains(state)
                 }
-            let duoClip = !listed && issue.element == nil && Self.duoClipWithNoElement.onDevice
-                && Self.duoClipWithNoElement.states.contains(state) && issue.auditType == Self.duoClipWithNoElement.type
-                && issue.compactDescription == Self.duoClipWithNoElement.description
-            if duoClip { duoClips += 1 }
-            let excepted = listed || (duoClip && duoClips == 1)
             let line = "\(issue.auditType.rawValue) '\(name)': \(issue.compactDescription)"
             found.append((excepted ? "excepted " : "FAILED ") + line)
             if !excepted { failed.append(line) }
