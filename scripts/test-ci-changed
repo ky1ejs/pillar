@@ -141,6 +141,7 @@ scripts/make-mac-icon|
 scripts/testflight|
 scripts/engineering/check-lfs.sh|
 scripts/engineering/check-actions-pinned.sh|
+scripts/engineering/check-swift-modules.sh|
 scripts/engineering/a-new-check.sh|service ios mac
 Gemfile|
 Gemfile.lock|

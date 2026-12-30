@@ -1,5 +1,6 @@
+import PillarAuth
 import Testing
-@testable import Pillar
+@testable import PillarRoot
 
 /// The UI tests switch scenarios in one launch of the app (`UITestScenarios`); their `SharedApp` names these.
 @MainActor
@@ -32,7 +33,6 @@ struct UITestScenariosTests {
     @Test func aScenarioCanNameTheFakeGmailAndKeepTheStore() {
         #expect(UITestScenarios.releaseName == "dev.kylejs.pillar.ui-tests.release-gmail")
         #expect(UITestScenarios.quitName == "dev.kylejs.pillar.ui-tests.quit")
-        #expect(UITestScenarios.pasteName == "dev.kylejs.pillar.ui-tests.paste")
         #expect(UITestScenarios.gmailModes.sorted() == [
             "api-disabled", "archive-refused-once", "archived", "arriving", "arriving-held", "arriving-on-resume-held",
             "avatars", "companies", "company-logo", "fixture", "held", "history-failure-held", "inherited-sender-name", "long-address", "odd-mail", "offline", "recipients",
@@ -85,6 +85,17 @@ struct UITestScenariosTests {
         #expect(scenarios.label == "offline.unreachable 1")
     }
 
+    @Test func anAppsOwnCommandRunsAndIsNoSwitch() async throws {
+        var ran: [String] = []
+        let scenarios = try #require(UITestScenarios.listen(
+            arguments: ["--pillar-ui-tests", "--pillar-fake-auth=signed-out"],
+            commands: ["one": { ran.append("one") }, "two": { ran.append("two") }]
+        ) { _ in ran.append("switch") })
+        await scenarios.receive("two")
+        #expect(ran == ["two"])
+        #expect(scenarios.label == "signed-out.ok 0")
+    }
+
     @Test func theLabelChangesOnlyAfterTheSwitchIsDone() async throws {
         // The switch is held open until the test opens `release`, so no count of yields orders the two tasks.
         let started = Latch()
@@ -120,14 +131,14 @@ struct UITestScenariosTests {
 
     @Test func aSwitchReplacesTheSignInAndStartsTheViewsAfresh() async {
         let first = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: {}
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], platform: .test(), onSignOut: {}
         )
         let session = AppSession(auth: first)
         await first.start()
         #expect(first.isSignedIn)
 
         let next = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
+            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], platform: .test(), onSignOut: {}
         )
         await session.replace(with: next)
         #expect(session.auth === next)
@@ -140,7 +151,7 @@ struct UITestScenariosTests {
     @Test func aSwitchFinishesTheOldSignOutBeforeTheNewSignInStarts() async {
         var cleared = false
         let first = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], platform: .test(),
             onSignOut: {
                 // Slow, as a clear of the local store would be.
                 for _ in 0..<5 { await Task.yield() }
@@ -151,7 +162,7 @@ struct UITestScenariosTests {
         await first.start()
 
         let next = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
+            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], platform: .test(), onSignOut: {}
         )
         await session.replace(with: next)
         #expect(cleared)
@@ -167,7 +178,7 @@ struct UITestScenariosTests {
         var session: AppSession?
         var replacedBeforeCleared: Bool?
         let first = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:],
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], platform: .test(),
             onSignOut: {
                 hookStarted = true
                 started.open()
@@ -191,7 +202,7 @@ struct UITestScenariosTests {
         #expect(!cleared)
 
         let next = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], onSignOut: {}
+            arguments: ["--pillar-fake-auth=signed-out"], info: [:], environment: [:], platform: .test(), onSignOut: {}
         )
         let replacing = Task { @MainActor in await session?.replace(with: next) }
         // The hook stays held while the switch gets room to run. A switch that waits for the hook is parked
@@ -214,13 +225,13 @@ struct UITestScenariosTests {
             for _ in 0..<5 { await Task.yield() }
         }
         let first = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: slow
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], platform: .test(), onSignOut: slow
         )
         let second = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: slow
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], platform: .test(), onSignOut: slow
         )
         let third = AppEnvironment.makeAuth(
-            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], onSignOut: {}
+            arguments: ["--pillar-fake-auth=signed-in"], info: [:], environment: [:], platform: .test(), onSignOut: {}
         )
         let session = AppSession(auth: first)
         await first.start()

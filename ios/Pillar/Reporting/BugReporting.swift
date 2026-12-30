@@ -1,6 +1,9 @@
 import Bugger
 import Foundation
 import PillarAuth
+#if DEBUG
+import PillarRoot
+#endif
 
 /// Bugger, set up to send each report to the mail service's `POST /v1/reports` (docs/service.md, "Bug reports").
 ///

@@ -96,6 +96,9 @@ targets:
         product: MailFeature
       - package: Modules
         product: ComposeFeature
+      # The session, the mail model and the fake-data mode, which both apps build at launch.
+      - package: Modules
+        product: PillarRoot
       # Embedded here, once, for the app and the modules in it. XcodeGen links a package product without embedding it
       # unless told to, and the app then crashes at launch with "Library not loaded: @rpath/GRDB-dynamic.framework"
       # (PILLAR-81). Tests run from Xcode found it in the build folder, so only an installed build showed it;
@@ -155,6 +158,8 @@ targets:
       - path: Modules/Tests/MailFeatureTests/Shared
       # The held sender, the send-as list, the raw message's reader and the kept draft's files, shared the same way.
       - path: Modules/Tests/ComposeFeatureTests/Shared
+      # A configured build's Info.plist, and one made-up mail.
+      - path: Modules/Tests/PillarRootTests/Shared
     dependencies:
       - target: Pillar
       # The tests import the modules too, but don't link them: they use the app's copy, through
@@ -197,7 +202,9 @@ targets:
         product: PillarStore
       - package: Modules
         product: PillarUI
-      # For PillarStore. Embedded here, as in the iPhone app and for the same reason (decision 0140).
+      - package: Modules
+        product: PillarRoot
+      # For the modules. Embedded here, as in the iPhone app and for the same reason (decision 0140).
       - package: GRDB
         product: GRDB-dynamic
         embed: true
@@ -258,10 +265,11 @@ targets:
 
   # The iPhone's mail web view tests, built for macOS with the app's mail web view code, to run with no simulator
   # (PILLAR-379, docs/ci-speed.md section 6). The iPhone's files themselves, not copies: what only one platform has is in
-  # `#if os(macOS)` in them. No host app: the Mac app links only PillarStore, and a hosted bundle that linked the other
-  # modules too would put a second copy of PillarStore in its process. Only `scripts/test-mac --mail-web` builds and
-  # runs it, from the PillarMac-MailWeb scheme, with Xcode's xctest; CI doesn't (decision 0166). It is kept for MailWeb's
-  # move into its module (PILLAR-272) and a move of tests should PILLAR-D160 be reopened. Only the iPhone app ships it.
+  # `#if os(macOS)` in them. No host app: the Mac app's copy of the modules has only what it uses, no mail yet, and a
+  # hosted bundle that linked the modules itself would put a second copy of what both have in its process. Only
+  # `scripts/test-mac --mail-web` builds and runs it, from the PillarMac-MailWeb scheme, with Xcode's xctest; CI doesn't
+  # (decision 0166). It is kept for MailWeb's move into its module (PILLAR-272) and a move of tests should PILLAR-D160 be
+  # reopened. Only the iPhone app ships it.
   PillarMacMailTests:
     type: bundle.unit-test
     platform: macOS

@@ -3,6 +3,7 @@ import GRDB
 import MailFeature
 import PillarAvatars
 import PillarContacts
+import PillarRoot
 import PillarStore
 import SwiftUI
 import Testing
@@ -250,11 +251,10 @@ extension MailModelTests {
         let earlier = FakeDomainIconTransport.requests.count
         for mode in [FakeGmailServer.Mode.companies, .offline] {
             let mail = AppEnvironment.mail(
-                storeURL: folder.appending(path: "Mail.sqlite"), client: fakeClient(mode), accountID: { "account" },
-                attachmentsFolder: folder.appending(path: "Attachments"), draftURL: folder.appending(path: "Draft.json"),
+                in: folder, client: fakeClient(mode), accountID: { "account" },
                 contacts: FakeContacts(arguments: arguments),
                 iconFetcher: DomainIconFetcher(transport: FakeDomainIconTransport(arguments: arguments)),
-                logoRecords: FakeCompanyLogos(arguments: arguments), isOnline: { true })
+                logoRecords: FakeCompanyLogos(arguments: arguments))
             // So that the inbox's own lookups fail too.
             mail.domainIcons?.isActive = true
             await mail.refresh()

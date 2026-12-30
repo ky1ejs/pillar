@@ -13,6 +13,8 @@ DerivedData/
 /ios/Modules/.build/
 /ios/Modules/.swiftpm/
 /ios/Modules/Package.resolved
+# What scripts/engineering/check-swift-modules.sh leaves as it reads the generator's manifest.
+/ios/Tools/OpenAPIGenerator/.build/
 
 .DS_Store
 
