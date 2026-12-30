@@ -1029,10 +1029,7 @@ struct CompanyLogoFile {
         private static func color(_ text: String) -> SIMD3<Float>? {
             if text.utf8.starts(with: "rgb(".utf8) {
                 var text = Characters(text)
-                // Whole numbers only, since the versions of CSS round others in their own ways.
-                guard let parts = text.function()?.values, parts.count == 3, text.rest.isEmpty,
-                      parts.allSatisfy({ (0...255).contains($0) && $0 == $0.rounded() }) else { return nil }
-                return SIMD3(Float(parts[0]), Float(parts[1]), Float(parts[2])) / 255
+                return text.rgb().map { SIMD3($0) / 255 }
             }
             var digits: Substring
             if let known = colors[text] {
@@ -1533,6 +1530,24 @@ struct CompanyLogoFile {
                 skipSpaces()
             }
             return (name, values)
+        }
+
+        /// The numbers of `rgb(r, g, b)`: from 0 to 255, in digits alone, since the versions of CSS differ on others, with a comma
+        /// between two of them and spaces around each.
+        mutating func rgb() -> [Float]? {
+            at += 4
+            var parts: [Float] = []
+            for end in [",", ",", ")"] {
+                skipSpaces()
+                let start = at
+                guard 1...numberLength ~= skipDigits(), let part = Float(String(decoding: bytes[start..<at], as: UTF8.self)),
+                      part <= 255 else { return nil }
+                skipSpaces()
+                guard skip(end) else { return nil }
+                parts.append(part)
+            }
+            skipSpaces()
+            return next == nil ? parts : nil
         }
 
         private mutating func skip(_ characters: String) -> Bool {

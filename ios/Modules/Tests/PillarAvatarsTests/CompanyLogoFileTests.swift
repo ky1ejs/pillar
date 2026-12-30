@@ -791,6 +791,8 @@ struct CompanyLogoFileTests {
         "<g fill='Red'/>", "<g fill='grey'/>", "<g fill='orange'/>", "<g fill='transparent'/>", "<g fill='BLACK'/>", "<g fill='#ff'/>", "<g fill='#ffff'/>", "<g fill='#ffffffff'/>",
         "<g fill='#ggg'/>", "<g fill='#+12'/>", "<g fill='rgb(0,0)'/>", "<g fill='rgb(0,0,256)'/>", "<g fill='rgb(-1,0,0)'/>", "<g fill='rgb(0,0,.5)'/>",
         "<g fill='rgb(0%,0%,0%)'/>", "<g fill='rgb(0,0,0,0)'/>", "<g fill='rgb(0,0,0) a'/>", "<g fill='rgba(0,0,0,1)'/>", "<g fill='currentColor'/>", "<g fill='inherit'/>",
+        "<g fill='rgb(200-0-0)'/>", "<g fill='rgb(200,30 40)'/>", "<g fill='rgb(200 30 40)'/>", "<g fill='rgb(0,,0,0)'/>", "<g fill='rgb(,0,0,0)'/>",
+        "<g fill='rgb(0,0,0,)'/>", "<g fill='rgb(0,0,0'/>", "<g fill='rgb(+1,0,0)'/>", "<g fill='rgb(1e1,0,0)'/>", "<g fill='rgb(1.0,0,0)'/>",
         "<g fill=''/>", "<g fill='#fff '/>", "<g fill='#\u{FF11}\u{FF11}\u{FF11}'/>", "<g fill-rule='inherit'/>",
         // Path commands and numbers
         "<path d='S9 9 9 0'/>", "<path d='T9 9'/>", "<path d='A9 9 0 0 1 9 9'/>", "<path d='M0 0S9 9 9'/>", "<path d='M0 0T9'/>",
@@ -1055,7 +1057,7 @@ struct CompanyLogoFileTests {
         }
     }
 
-    /// One of each thing the limit is checked at: 16 elements, 4 transforms, 11 commands and 3 points, and the uses of a clip and a
+    /// One of each thing the limit is checked at: 15 elements, 4 transforms, 11 commands and 3 points, and the uses of a clip and a
     /// gradient.
     private static let checked = TestLogo.file(
         "<g opacity='.5' transform='translate(1) scale(1) rotate(0)'>" + shape
