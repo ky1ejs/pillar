@@ -342,7 +342,7 @@ struct MailWebPageTests {
         // reachable and the list is what kept it away.
         let control = try await PixelListener()
         defer { control.stop() }
-        let unlisted = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        let unlisted = try await Self.page(.noTrackers)
         host.show(unlisted.webView)
         let controlLoad = Task {
             try await unlisted.load("<img src='https://localhost:\(control.port)/t.png' width='600' height='200'>")
@@ -373,7 +373,7 @@ struct MailWebPageTests {
             let listener = try await PixelListener()
             defer { listener.stop() }
             let image = "<img id=\"i\" src=\"https://127.0.0.1:\(listener.port)/i.gif\" width=\"\(size)\" height=\"\(size)\">"
-            let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+            let page = try await Self.page(.noTrackers)
             host.show(page.webView)
             try await page.load("<p id=\"t\">Hello</p>" + shape.replacingOccurrences(of: "IMAGE", with: image))
             let built = try await page.evaluate("""
@@ -400,7 +400,7 @@ struct MailWebPageTests {
         defer { listener.stop() }
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        let page = try await Self.page(.noTrackers)
         page.checksRemoteImages = false
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p>" + Self.remoteMail(port: listener.port, httpsImages: true))
@@ -416,7 +416,7 @@ struct MailWebPageTests {
         defer { listener.stop() }
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        let page = try await Self.page(.noTrackers)
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p><img id='r' src='https://127.0.0.1:\(listener.port)/r.png' "
             + "width='120' height='40'>")
@@ -482,7 +482,7 @@ struct MailWebPageTests {
         }.joined()
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        let page = try await Self.page(.noTrackers)
         host.show(page.webView)
         try await page.load(html)
         for (index, size) in misses.enumerated() {
@@ -517,7 +517,7 @@ struct MailWebPageTests {
             """
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        let page = try await Self.page(.noTrackers)
         host.show(page.webView)
         try await page.load(html)
         for (listener, name) in [(image, "image"), (input, "input"), (styled, "form's style")] {
@@ -858,7 +858,7 @@ struct MailWebPageTests {
         defer { silent.stop() }
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { heights.last = $0 }
         host.show(page.webView)
@@ -920,6 +920,7 @@ struct MailWebPageTests {
 
     /// FR-25: the web view keeps nothing between mails, and runs none of a mail's script.
     @Test func theWebViewKeepsNothingAndRunsNoScript() {
+        // A new page's settings, as the app makes one. It loads nothing, so it costs no content process.
         let page = MailWebPage(open: { _ in })
         let configuration = page.webView.configuration
         #expect(!configuration.websiteDataStore.isPersistent)
@@ -931,7 +932,7 @@ struct MailWebPageTests {
     @Test func theWebViewIsAsTallAsTheMail() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { heights.last = $0 }
         host.show(page.webView)
@@ -954,7 +955,7 @@ struct MailWebPageTests {
     func theWebViewIsAsTallAsAMailEndingIn(html: String) async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { heights.last = $0 }
         host.show(page.webView)
@@ -974,6 +975,7 @@ struct MailWebPageTests {
     func aMailLaidOutByTheViewsHeightSettles(html: String) async throws {
         let host = try Host()
         defer { host.close() }
+        // A new page, not a shared one (decision 0182): the count of heights is from a page's first load.
         let page = MailWebPage(open: { _ in })
         let heights = Heights()
         page.onHeight = { height in
@@ -996,7 +998,7 @@ struct MailWebPageTests {
     @Test func theHeightShrinksWhenTheViewGetsWider() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { height in
             heights.all.append(height)
@@ -1023,7 +1025,7 @@ struct MailWebPageTests {
     @Test func aMailThatFitsStaysAtFullSizeWhenTheViewGetsWider() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { height in
             heights.all.append(height)
@@ -1066,7 +1068,7 @@ struct MailWebPageTests {
     func theParsedMailsViewportIsRestored(shape: String) async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { heights.all.append($0) }
         host.show(page.webView)
@@ -1089,6 +1091,7 @@ struct MailWebPageTests {
     func aMailWithItsOwnViewportFitsAndSettles(viewport: String, wide: Bool) async throws {
         let host = try Host()
         defer { host.close() }
+        // A new page, not a shared one (decision 0182): the count of heights is from a page's first load.
         let page = MailWebPage(open: { _ in })
         let heights = Heights()
         page.onHeight = { height in
@@ -1124,7 +1127,7 @@ struct MailWebPageTests {
     @Test func aMailMadeForTheDevicesWidthKeepsItsPhoneLayout() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { height in
             heights.all.append(height)
@@ -1246,7 +1249,7 @@ struct MailWebPageTests {
     private static func fitted(_ shape: String, viewport: String) async throws -> (MailWebPage, CGFloat) {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { heights.all.append($0) }
         host.show(page.webView)
@@ -1273,7 +1276,7 @@ struct MailWebPageTests {
     func aMailCantHideFromTheHeight(html: String) async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         let heights = Heights()
         page.onHeight = { heights.last = $0 }
         host.show(page.webView)
@@ -1290,6 +1293,9 @@ struct MailWebPageTests {
         defer { listener.stop() }
         let host = try Host()
         defer { host.close() }
+        // This test, `aMailThatKeepsEndingTheProcessStopsLoadingAgain`, `aLongOpenMailRegainsItsReloadBudget`,
+        // `reopeningTheThreadResetsTheReloadCount` and `aReloadIssuesNewTokens` end a page's content process: each has a
+        // new page, not a shared one (decision 0182).
         let page = MailWebPage(open: { _ in })
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p><img src='http://127.0.0.1:\(listener.port)/pixel.png'>")
@@ -1453,6 +1459,40 @@ struct MailWebPageTests {
 
     fileprivate static let text = "String(document.getElementById('t') && document.getElementById('t').textContent)"
 
+    /// The kinds of page the suite's tests share (decision 0182): `MailWebPage(open: { _ in })`, and the same with
+    /// `trackers: TrackerHosts([])`.
+    enum SharedPage { case plain, noTrackers }
+
+    private static var sharedPages: [SharedPage: MailWebPage] = [:]
+
+    /// A page as a new one would be, for a test that would make one of `kind` and proves nothing about a new page itself:
+    /// not its first load, its content process or a height count from its first load. A new web view costs a new
+    /// content process, about 0.8 s, and a load into this one about 10 ms, so the suite keeps one page of each kind and
+    /// resets it before each test takes it (`MailWebPage.resetForNextTest()`, tested by
+    /// `aSharedPageIsResetForTheNextTest`). A page the reset can't bring back to that state, still loading, with no
+    /// content process or another delegate, is dropped for a new one. The page isn't in a window: show it as a new one.
+    private static func page(_ kind: SharedPage) async throws -> MailWebPage {
+        if let page = sharedPages[kind] {
+            page.webView.removeFromSuperview()
+            page.webView.frame = CGRect(x: 0, y: 0, width: 320, height: 1)
+            if (try? await page.resetForNextTest()) != nil, await page.settles(), !page.webView.isLoading,
+               page.webView.processID > 0, page.webView.navigationDelegate === page {
+                return page
+            }
+            sharedPages[kind] = nil
+        }
+        let page = switch kind {
+        case .plain: MailWebPage(open: { _ in })
+        case .noTrackers: MailWebPage(open: { _ in }, trackers: TrackerHosts([]))
+        }
+        sharedPages[kind] = page
+        return page
+    }
+
+    /// The ordinary web view `reference(_:in:)` lays markup out in, shared as the pages are: a layout to compare with,
+    /// emptied and given a new document for each.
+    private static var referenceView: (view: WKWebView, loads: NavigationEnds)?
+
     /// Every way a mail can name a remote resource, each over http and https, at the listener. The image kinds are
     /// over http only unless `httpsImages`, since a mail's https images now load (FR-25, decision 0063).
     private static func remoteMail(port: UInt16, httpsImages: Bool) -> String {
@@ -1562,13 +1602,28 @@ extension MailWebPageTests {
     }
 
     /// The same markup in an ordinary web view, which lays it out as Safari does: no policy, no app style.
+    /// One view for the suite, emptied before each load (`referenceView`).
     private static func reference(_ html: String, in host: Host) async throws -> Layout {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let (webView, loads) = referenceView ?? {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            let view = WKWebView(frame: .zero, configuration: configuration)
+            let loads = NavigationEnds()
+            view.navigationDelegate = loads
+            return (view, loads)
+        }()
+        referenceView = (webView, loads)
+        webView.removeFromSuperview()
+        webView.stopLoading()
+        await webView.configuration.websiteDataStore.removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        webView.frame = .zero
         host.show(webView)
-        webView.loadHTMLString(html, baseURL: nil)
-        _ = await eventually { !webView.isLoading }
+        // This load's own end: the view's `isLoading` can still be false from the last one when the wait starts. Ends
+        // from before are dropped, since a navigation that is gone can share its identifier with a new one.
+        loads.ended = []
+        let navigation = try #require(webView.loadHTMLString(html, baseURL: nil))
+        try #require(await eventually { loads.ended.contains(ObjectIdentifier(navigation)) }, "The reference never loaded")
         return try await layout(of: webView)
     }
 
@@ -1622,7 +1677,7 @@ extension MailWebPageTests {
     @Test func aMailsBodyKeepsWebKitsMargin() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         host.show(page.webView)
         try await page.load(OddMail.plainNotification)
         let app = try await Self.layout(of: page.webView)
@@ -1714,7 +1769,7 @@ extension MailWebPageTests {
     @Test func sizingAnImageKeepsTheSendersHeightOnTheNextImage() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         host.show(page.webView)
         try await page.load("""
             <style>img[style] + img { height: 30px }</style>
@@ -1729,7 +1784,7 @@ extension MailWebPageTests {
     @Test func sizingAnImageKeepsTheHeightOfAPositionedImage() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         host.show(page.webView)
         try await page.load("""
             <div style="position:relative;width:400px">
@@ -1748,7 +1803,7 @@ extension MailWebPageTests {
     @Test func aMailWithNoFontShowsInTheSystemFont() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         host.show(page.webView)
         try await page.load(OddMail.plainNotification)
         #expect(try await Self.layout(of: page.webView).font == "-apple-system")
@@ -1768,7 +1823,7 @@ extension MailWebPageTests {
     @Test func linksTakeTheAppsTintUnlessTheMailColoursThem() async throws {
         let host = try Host()
         defer { host.close() }
-        let page = MailWebPage(open: { _ in })
+        let page = try await Self.page(.plain)
         host.show(page.webView)
         #expect(MailHTML.linkColor == "#7d5f22")
         try await page.load(OddMail.plainNotification)
@@ -1783,6 +1838,93 @@ extension MailWebPageTests {
         #expect(try await Self.layout(of: page.webView).link == "rgb(255, 0, 0)")
     }
     #endif
+
+    /// Decision 0182: a shared page that a test left in a bad state comes to the next test as a new page would. The test
+    /// leaves it zoomed out on a wide mail in a narrow view, with a load still under way on an image that never answers,
+    /// the image check off, a cookie in its data store, a mark in its document, a reader's zoom and scroll, and each
+    /// callback set to record an issue if it is called again. Taken again, it is the same page with none of that left,
+    /// and a mail loaded into it measures, fits and lays out as in a new page: the next test's result is the same.
+    @Test func aSharedPageIsResetForTheNextTest() async throws {
+        let silent = try await PixelListener(answers: false)
+        defer { silent.stop() }
+        let host = try Host()
+        defer { host.close() }
+        let wide = #"<table width="900"><tr><td>A</td><td align="right">Last column</td></tr></table>"#
+        let page = try await Self.page(.plain)
+        host.show(page.webView)
+        page.webView.frame.size.width = 200
+        let leftLoad = Reports()
+        Task {
+            try? await page.load("<p id='t'>Left</p><div id='left'></div>" + wide
+                + "<img src='https://127.0.0.1:\(silent.port)/slow.png' width='300' height='100'>")
+            leftLoad.count += 1
+        }
+        #expect(await eventually { silent.connections > 0 }, "The image was never asked for")
+        #expect(await page.shows("Left"), "The mail left behind never showed")
+        #expect(await eventually { page.webView.pageZoom < 1 }, "The wide mail wasn't zoomed out")
+        #expect(page.webView.isLoading, "The image answered, so no load was left under way")
+        page.checksRemoteImages = false
+        page.onHeight = { _ in Issue.record("A height reached the last test's callback") }
+        page.onGiveUp = { Issue.record("A give-up reached the last test's callback") }
+        page.onContentProcessEnd = { _ in Issue.record("A process end reached the last test's callback") }
+        let cookies = page.webView.configuration.websiteDataStore.httpCookieStore
+        let cookie = try #require(HTTPCookie(properties: [
+            .name: "left", .value: "behind", .domain: "www.example.com", .path: "/",
+        ]))
+        await cookies.setCookie(cookie)
+        #expect(await cookies.allCookies().count == 1)
+        #if os(iOS)
+        page.webView.scrollView.setZoomScale(page.webView.scrollView.maximumZoomScale, animated: false)
+        page.webView.scrollView.contentOffset = CGPoint(x: 30, y: 40)
+        #endif
+
+        let again = try await Self.page(.plain)
+        #expect(again === page, "A new page came back, so this tested nothing")
+        // The load left under way ends with the reset's own.
+        #expect(await eventually { leftLoad.count == 1 }, "The load left behind never ended")
+        #expect(page.onHeight == nil && page.onGiveUp == nil && page.onContentProcessEnd == nil)
+        #expect(page.checksRemoteImages)
+        #expect(!page.webView.isLoading)
+        #expect(!page.isMeasuring)
+        #expect(page.height == nil)
+        #expect(page.webView.pageZoom == 1)
+        #expect(page.webView.superview == nil)
+        #expect(await cookies.allCookies().isEmpty, "The cookie was left in the data store")
+        #expect(try await page.evaluate("String(document.getElementById('left'))") == "null")
+        #if os(iOS)
+        #expect(page.webView.scrollView.zoomScale == 1 && page.webView.scrollView.contentOffset == .zero)
+        #endif
+
+        // The same mail in the reset page and in a new one, shown and measured as `MailWebView` does.
+        let mail = #"<html><head><meta name="viewport" content="width=600"></head><body>"# + wide
+            + (1...10).map { "<p>Paragraph \($0) of a newsletter.</p>" }.joined() + "</body></html>"
+        func opened(_ page: MailWebPage) async throws -> [String] {
+            let heights = Heights()
+            page.onHeight = { height in
+                heights.all.append(height)
+                page.webView.frame.size.height = height
+            }
+            host.show(page.webView)
+            try await page.load(mail)
+            #expect(await eventually { !heights.all.isEmpty }, "The mail was never measured")
+            #expect(await page.settles(), "The page never settled")
+            var state = [
+                "height \(heights.last)", "zoom \(String(format: "%.3f", page.webView.pageZoom))",
+                "viewport \(try await page.evaluate("String(window.innerWidth)"))",
+                "content \(try await page.evaluate("String(document.documentElement.scrollWidth)"))",
+                "frame \(page.webView.frame.size)",
+                "viewports \(try await page.evaluate("String(document.querySelectorAll('meta[name=viewport]').length)"))",
+            ]
+            #if os(iOS)
+            state.append("scale \(page.webView.scrollView.zoomScale), offset \(page.webView.scrollView.contentOffset)")
+            #endif
+            page.webView.removeFromSuperview()
+            return state
+        }
+        let reset = try await opened(page)
+        let new = try await opened(MailWebPage(open: { _ in }))
+        #expect(reset == new, "Reset \(reset), new \(new)")
+    }
 }
 
 @MainActor
@@ -1791,6 +1933,18 @@ private final class Heights {
     var last: CGFloat {
         get { all.last ?? 0 }
         set { all.append(newValue) }
+    }
+}
+
+/// The navigations a web view finished or failed.
+@MainActor
+private final class NavigationEnds: NSObject, WKNavigationDelegate {
+    var ended: Set<ObjectIdentifier> = []
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ended.insert(ObjectIdentifier(navigation)) }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        ended.insert(ObjectIdentifier(navigation))
     }
 }
 
