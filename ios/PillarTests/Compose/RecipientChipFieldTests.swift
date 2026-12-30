@@ -1,5 +1,6 @@
 import ComposeFeature
 import Foundation
+import PillarAvatars
 import PillarStore
 import PillarSync
 import PillarUI
@@ -40,19 +41,17 @@ struct RecipientChipFieldTests {
         }
         let probe = try #require(ImageRenderer(content: Text("mchen@studio.exam-").fixedSize()
             .environment(\.dynamicTypeSize, .accessibility3)).uiImage)
-        // The chip's text area is the probe's width plus a little; its padding adds 16.
-        let width = probe.size.width + 2 + 16
+        // The chip's text area is the probe's width plus a little; the avatar and the padding come on top.
+        let width = probe.size.width + 2 + ReferenceChip<Text>.around(.accessibility3)
         let model = ComposeOpener.newMail(on: try ComposeFixture.store())
         model.setEntry(.to, "\(address), ")
         #expect(model.list(.to).chips.map(\.text) == [address])
         let chip = try image(
             RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() }, width: width)
-        let reference = try image(Button {} label: {
-            Text("mchen@\u{200B}studio.\u{200B}exam\nple.com").foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).redactedMail(), width: width)
+        let reference = try image(
+            ReferenceChip(address: address, size: .accessibility3) {
+                Text("mchen@\u{200B}studio.\u{200B}exam\nple.com")
+            }, width: width)
         #expect(chip == reference)
     }
 
@@ -65,17 +64,12 @@ struct RecipientChipFieldTests {
         model.setEntry(.to, "\(address), ")
         #expect(model.list(.to).chips.map(\.text) == [address])
         func image(_ view: some View) throws -> Data {
-            try #require(ImageRenderer(content: view.frame(width: 200, height: 400, alignment: .topLeading)
+            try #require(ImageRenderer(content: view.frame(width: 270, height: 400, alignment: .topLeading)
                 .environment(\.dynamicTypeSize, .accessibility5)).uiImage?.pngData())
         }
         let chip = try image(RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() })
         let letters = address.map(String.init).joined(separator: "\u{200B}")
-        let reference = try image(Button {} label: {
-            Text(letters).foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).redactedMail())
+        let reference = try image(ReferenceChip(address: address, size: .accessibility5) { Text(letters) })
         #expect(chip == reference)
     }
 
@@ -93,16 +87,13 @@ struct RecipientChipFieldTests {
         model.pick(try #require(model.suggestions.first))
         #expect(model.chipLabel(model.list(.to).chips[0]) == "Alexandra Montgomery")
         func image(_ view: some View) throws -> Data {
-            try #require(ImageRenderer(content: view.frame(width: 200, height: 400, alignment: .topLeading)
+            try #require(ImageRenderer(content: view.frame(width: 270, height: 400, alignment: .topLeading)
                 .environment(\.dynamicTypeSize, .accessibility5)).uiImage?.pngData())
         }
         let chip = try image(RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() })
-        let reference = try image(Button {} label: {
-            Text("Alexandra Montgomery").foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).redactedMail())
+        let reference = try image(ReferenceChip(name: person.name, address: person.address, size: .accessibility5) {
+            Text(person.name)
+        })
         #expect(chip == reference)
     }
 
@@ -114,4 +105,36 @@ struct RecipientChipFieldTests {
         return try #require(ImageRenderer(content: field.frame(width: 350).environment(\.dynamicTypeSize, size)).uiImage)
             .size.height
     }
+}
+
+/// An address's chip at an accessibility text size, built without the field's own layout: the avatar as tall as one
+/// line, 2 points from the chip's edges, then the label 4 points after it.
+private struct ReferenceChip<Label: View>: View {
+    var name = ""
+    let address: String
+    let size: DynamicTypeSize
+    @ViewBuilder let label: Label
+
+    /// The width of everything in the chip but its label: the avatar, the space after it, and the padding.
+    static func around(_ size: DynamicTypeSize) -> CGFloat { 2 + chipLineHeight(size) + 4 + 8 }
+
+    var body: some View {
+        let line = chipLineHeight(size)
+        HStack(alignment: .top, spacing: 4) {
+            AvatarView(sender: EmailAddress(name: name, address: address), isRecipient: true, diameter: line)
+                .frame(width: line, height: line)
+            label.foregroundStyle(Theme.textPrimary)
+        }
+        .padding(.leading, 2).padding(.trailing, 8).padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
+    }
+}
+
+/// The height of one line of a chip's text at `size`, in points.
+@MainActor
+func chipLineHeight(_ size: DynamicTypeSize) -> CGFloat {
+    var height: CGFloat = 0
+    ImageRenderer(content: Text("ada@example.com").fixedSize().environment(\.dynamicTypeSize, size))
+        .render { drawn, _ in height = drawn.height }
+    return height
 }

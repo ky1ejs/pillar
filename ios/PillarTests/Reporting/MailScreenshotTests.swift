@@ -224,6 +224,45 @@ struct MailScreenshotTests {
             "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
     }
 
+    /// So are the chips of a recipient field, with the avatar each has: a photo, a held icon and initials show only with
+    /// the marks off.
+    @Test func theRecipientChipsAndTheirAvatarsAreBlack() async throws {
+        let store = try Fixture.store()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ScreenshotChips-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var sale = Fixture.message(
+            "m-sale", thread: "t-sale", minutes: 60, from: EmailAddress(address: "news@fernway.example"), subject: "Sale")
+        sale.dmarcVerdict = .pass
+        try store.apply(SyncBatch(messages: [sale]))
+        let sites = RecordingSites { _ in .image(TestIcon.png(180, 180)) }
+        let icons = DomainIcons(
+            store: store, fetcher: DomainIconFetcher(transport: sites), folder: folder, isOnline: { true })
+        icons.opened(try store.recordOpenedDomains(messageIDs: ["m-sale"], at: .now) { _ in false })
+        let photos = ContactPhotos(contacts: FakeContacts(access: .allowed))
+        let model = ComposeOpener.newMail(on: store)
+        model.to = "ada@example.com, bruno@example.com, bea@fernway.example, "
+        let cover = Cover()
+        cover.isCovered = true
+        let screen = try Screen(ChipsHost(model: model, cover: cover)
+            .environment(\.contactPhotos, photos).environment(\.domainIcons, icons))
+        defer { screen.close() }
+        // Each at least half of one circle as tall as a line of text, at one pixel a point.
+        func hasAll(_ capture: Capture) -> Bool {
+            capture.avatarPixels > 150 && capture.photoPixels > 150 && capture.iconPixels > 150
+        }
+        let covered = try await screen.capture(until: hasAll)
+        #expect(hasAll(covered), "Not all three show without the marks, so this can't tell them black")
+
+        cover.isCovered = false
+        // A chip is much narrower than the screen, and its text has no run of black near this long.
+        let shown = try await screen.capture(until: { $0.longestBlackRun > 0.2 })
+        Attachment.record(shown.data, named: "chips-avatars-capture.png")
+        #expect(shown.longestBlackRun > 0.2, "The chips aren't black")
+        #expect(
+            shown.avatarPixels == 0 && shown.photoPixels == 0 && shown.iconPixels == 0,
+            "In the shot: initials \(shown.avatarPixels), photo \(shown.photoPixels), icon \(shown.iconPixels) px")
+    }
+
     @Test func theThreadIsBlack() async throws {
         // Both multiline messages fit above the fold and give the coverage check enough rows to count.
         let store = try Fixture.store(
@@ -329,6 +368,19 @@ private struct SuggestionsHost: View {
     var body: some View {
         VStack {
             RecipientSuggestionList(suggestions: people) { _ in }
+            Spacer()
+        }
+        .environment(\.mailIsCovered, cover.isCovered)
+    }
+}
+
+private struct ChipsHost: View {
+    let model: ComposeModel
+    let cover: Cover
+
+    var body: some View {
+        VStack {
+            RecipientChipField(model: model, field: .to, name: "To") { _ in } entry: { EmptyView() }
             Spacer()
         }
         .environment(\.mailIsCovered, cover.isCovered)
