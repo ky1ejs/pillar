@@ -11,24 +11,30 @@ struct MailView: View {
 
     let auth: AuthModel
     let mail: MailModel
+    @State private var mailbox: Mailbox? = .inbox
     @State private var selection: InboxThread.ID?
 
     var body: some View {
         NavigationSplitView {
-            // The one mailbox there is, so it stays selected.
-            List(selection: .constant(Mailbox.inbox)) {
+            List(selection: $mailbox) {
                 Label("Inbox", systemImage: "tray").tag(Mailbox.inbox)
             }
+            // The one mailbox there is, so it stays selected. A list lets its last selected row be deselected.
+            .onChange(of: mailbox) { if mailbox == nil { mailbox = .inbox } }
             .navigationSplitViewColumnWidth(min: 150, ideal: 180, max: 260)
         } content: {
             inbox
                 .navigationTitle("Inbox")
                 .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 520)
         } detail: {
-            // Empty while a conversation is selected: nothing here shows one yet.
-            if !mail.threads.contains(where: { $0.id == selection }) {
-                ContentUnavailableView("No Conversation Selected", systemImage: "envelope")
+            // The stack keeps the column's width when there is nothing in it.
+            ZStack {
+                // Empty while a conversation is selected: nothing here shows one yet.
+                if !mail.threads.contains(where: { $0.id == selection }) {
+                    ContentUnavailableView("No Conversation Selected", systemImage: "envelope")
+                }
             }
+            .navigationSplitViewColumnWidth(min: 300, ideal: 560)
         }
         .environment(\.contactPhotos, mail.contactPhotos)
         .environment(\.domainIcons, mail.domainIcons)

@@ -14,10 +14,10 @@ Pillar is Kyle's own Gmail client: a homelab mail service in Go, an iPhone app a
   - `PillarService` is the mail service's client.
   - `PillarAuth` is sign-in.
   - `PillarAuthLive` is Google's SDK and the Keychain, which only app targets link.
-  - `MailFeature` is the models behind the inbox, a thread, search and snoozed mail, and the mail views both apps show as they are: the inbox row, the search results and the conversation's menu. Swipes and the rest of what a finger does stay in the iPhone app.
+  - `MailFeature` is the models behind the inbox, a thread, search and snoozed mail, and the mail views both apps show as they are: the inbox row, what the inbox shows in place of rows, its failed-sync note, the search results and the conversation's menu. Swipes and the rest of what a finger does stay in the iPhone app.
   - `ComposeFeature` is the models behind compose, a reply, a forward and a `mailto:` link, and the compose views both apps show as they are: the recipient chips, the suggestions under them and an attachment's preview. `ComposeView` and the text entry's UIKit stay in the iPhone app.
   - `PillarUI` is the brand both apps share (`Theme`, the pillar box mark, the splash, the wordmark) with its own asset catalogue, and the seam for blacking out mail in bug report screenshots (`redactedMail()`, `mailIsCovered`). It imports SwiftUI only; the iPhone app installs the Bugger half.
-  - `PillarRoot` is what both apps build at launch: the session, the mail model, sign-out and the fake-data mode. It is the one module that may depend on features. An app target passes in what is its platform's as an `AppPlatform`, which has no defaults: `ios/Pillar/IPhonePlatform.swift` is the iPhone's.
+  - `PillarRoot` is what both apps build at launch: the session, the mail model, sign-out, the fake-data mode and the rule for which screen the root shows (`RootScreen`). It is the one module that may depend on features. An app target passes in what is its platform's as an `AppPlatform`, which has no defaults: `ios/Pillar/IPhonePlatform.swift` is the iPhone's.
 - `scripts/`: scripts that CI and agents both run. `scripts/engineering/` holds the repo checks.
 - `.github/`: workflows, Dependabot config and the scripts the workflows run.
 - `docs/approvals.md`: how pull requests into `main` are approved.

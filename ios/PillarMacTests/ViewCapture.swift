@@ -8,13 +8,16 @@ import Testing
 ///
 /// The image is always sRGB with two pixels to a point, whatever display the Mac has, so captures can be compared.
 ///
+/// `inFront` draws it as in the window in front. `prepare` gets the view laid out, before it is drawn.
+///
 /// Put only fixture mail in a view given to this: captures go in pull requests, and the repo is public.
 @MainActor
 @discardableResult
 func capture(
-    _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name = .aqua
+    _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name = .aqua, inFront: Bool = false,
+    prepare: (NSView) throws -> Void = { _ in }
 ) throws -> NSBitmapImageRep {
-    let image = try draw(view, size: size, appearance: appearance)
+    let image = try draw(view, size: size, appearance: appearance, inFront: inFront, prepare: prepare)
     let png = try #require(image.representation(using: .png, properties: [:]))
     Attachment.record(png, named: "\(name).png")
     // The sandbox lets the app write only in its own container, so scripts/test-mac hands it an open file.
@@ -29,12 +32,14 @@ func capture(
 /// display. `scale` is how many pixels the image and the window have to a point.
 @MainActor
 func draw(
-    _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2
+    _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2,
+    inFront: Bool = false, prepare: (NSView) throws -> Void = { _ in }
 ) throws -> NSBitmapImageRep {
     let host = NSHostingView(rootView: view)
     host.frame = CGRect(origin: .zero, size: size)
     let window = CaptureWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.scale = scale
+    window.inFront = inFront
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: appearance)
     if let windowSpace { window.colorSpace = windowSpace }
@@ -43,6 +48,8 @@ func draw(
     window.contentView = background
     defer { window.close() }
     host.layoutSubtreeIfNeeded()
+    settleLists(in: host)
+    try prepare(host)
     settleLists(in: host)
     for selection in selections(in: host) { selection.addSubview(SelectionColour(frame: selection.bounds)) }
 
@@ -79,8 +86,18 @@ private func settleLists(in host: NSView) {
     }
 }
 
+/// The lists in `view`, from the leading edge. A SwiftUI `List` is a table view on the Mac.
+@MainActor
+func tables(in view: NSView) -> [NSTableView] {
+    func under(_ view: NSView) -> [NSTableView] {
+        (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(under)
+    }
+    return under(view).sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
+}
+
 /// The materials under the sidebar's selected rows. The system draws a material into the screen, not the view, which is
-/// black in an image. It lightens a row's text over one in the dark, too, so in a dark image that text is black.
+/// black in an image. It blends the text of every sidebar row into the screen too, selected or not, so in a dark image that
+/// text is black, though SwiftUI resolves its colour to white.
 @MainActor
 private func selections(in view: NSView) -> [NSView] {
     if let effect = view as? NSVisualEffectView, effect.material == .selection { return [effect] }
@@ -107,6 +124,11 @@ private final class SelectionColour: NSView {
 /// of the display.
 private final class CaptureWindow: NSWindow {
     var scale: CGFloat = 2
+    /// Whether it draws as the window in front does, though the tests' app is never the one in front. AppKit asks a window's
+    /// `hasKeyAppearance`, which it doesn't declare, before it draws a selected row on the accent colour.
+    var inFront = false
 
+    override var isKeyWindow: Bool { inFront }
+    @objc(hasKeyAppearance) var drawsAsKey: Bool { inFront }
     override var backingScaleFactor: CGFloat { scale }
 }

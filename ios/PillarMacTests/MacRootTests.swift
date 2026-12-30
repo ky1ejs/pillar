@@ -61,6 +61,11 @@ struct MacRootTests {
 
         #expect(root.session.auth.state == .signedIn)
         #expect(root.mail.threads.map(\.id) == Self.fixture)
+        // The rows are drawn in the model's order, by what VoiceOver reads of each.
+        let inbox = try #require(window.tables.last)
+        try await eventually { try window.labels(ofRowsIn: inbox).allSatisfy { !$0.isEmpty } }
+        let labels = try window.labels(ofRowsIn: inbox)
+        #expect(zip(labels, root.mail.threads).allSatisfy { $0.contains($1.subject) }, "\(labels)")
         #expect(root.mail.threads.filter(\.isUnread).map(\.id) == ["t-lunch", "t-receipt"])
         #expect(root.mail.syncNote == nil)
         // The sidebar's one mailbox, and the inbox.
@@ -81,6 +86,39 @@ struct MacRootTests {
 
         #expect(root.session.auth.state == .signedIn)
         #expect(root.mail.threads.map(\.id) == Self.fixture)
+    }
+
+    /// A click beside the sidebar's row, or a Command-click on it, takes the list's selection away.
+    @Test func theInboxStaysSelectedInTheSidebar() async throws {
+        defer { cleanUp() }
+        let root = launch("signed-in")
+        let window = TestWindow(MainWindowView(session: root.session, mail: root.mail))
+        defer { window.close() }
+        try await eventually { window.tables.first?.selectedRow == 0 && window.lists.count == 2 }
+        let sidebar = try #require(window.tables.first)
+
+        sidebar.deselectAll(nil)
+        #expect(sidebar.selectedRow == -1)
+
+        try await eventually { sidebar.selectedRow == 0 }
+    }
+
+    /// With both dividers pulled as far as they go, then the window made as small as it gets.
+    @Test func theReadingPaneKeepsRoomInTheSmallestWindow() async throws {
+        defer { cleanUp() }
+        let root = launch("signed-in")
+        let window = TestWindow(MainWindowView(session: root.session, mail: root.mail))
+        defer { window.close() }
+        try await eventually { window.columns?.arrangedSubviews.count == 3 }
+        let columns = try #require(window.columns)
+        func pullDividers() { for divider in [0, 1] { columns.setPosition(1000, ofDividerAt: divider) } }
+
+        pullDividers()
+        window.resize(to: MainWindowView.minimumSize)
+        #expect(columns.arrangedSubviews[2].frame.width >= 300)
+        pullDividers()
+        #expect(columns.arrangedSubviews[2].frame.width >= 300)
+        #expect(columns.frame.width == MainWindowView.minimumSize.width)
     }
 
     /// No Google, no service and no Keychain: a build with no settings has nothing to call them with.
@@ -158,6 +196,36 @@ struct MacRootTests {
         }
     }
 
+    /// The inbox with its first conversation selected, which is unread, as in the window in front: the row is on the accent
+    /// colour, and its dot is white.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func theUnreadDotIsWhiteOnTheSelectedRow(appearance: NSAppearance.Name) async throws {
+        defer { cleanUp() }
+        let root = launch("signed-in")
+        await root.session.auth.start()
+        await root.mail.refresh()
+        try await eventually { root.mail.threads.first?.isUnread == true }
+        var cell = CGRect.zero
+        let image = try capture(
+            MainWindowView(session: root.session, mail: root.mail),
+            named: "inbox-selected-" + (appearance == .aqua ? "light" : "dark"), size: CGSize(width: 1100, height: 720),
+            appearance: appearance, inFront: true
+        ) { host in
+            let inbox = try #require(tables(in: host).last)
+            inbox.window?.makeFirstResponder(inbox)
+            inbox.selectRowIndexes([0], byExtendingSelection: false)
+            cell = host.convert(inbox.frameOfCell(atColumn: 0, row: 0), from: inbox)
+        }
+        // The dot is 8 points wide, at the leading edge of the cell and near its top.
+        func isWhite(x: Int, y: Int) -> Bool {
+            var pixel = [Int](repeating: 0, count: 4)
+            image.getPixel(&pixel, atX: x, y: y)
+            return pixel.prefix(3).allSatisfy { $0 > 242 }
+        }
+        let whites = (0..<80).filter { isWhite(x: Int(cell.minX + 4) * 2, y: Int(cell.minY) * 2 + $0) }
+        #expect((12...16).contains(whites.count), "\(whites) of the 80 pixels down the dot's middle are white")
+    }
+
     private var files: AppFolders {
         AppFolders(
             store: nil, draft: folder.appending(path: "Draft.json"), attachments: folder.appending(path: "Attachments"),
@@ -188,14 +256,44 @@ private final class TestWindow {
 
     func close() { window.close() }
 
-    /// How many rows each list in the window has, from the leading edge. A SwiftUI `List` is a table view on the Mac.
-    var lists: [Int] {
-        func tables(in view: NSView) -> [NSTableView] {
-            (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables)
+    /// The window's lists, from the leading edge.
+    var tables: [NSTableView] { PillarMacTests.tables(in: window.contentView ?? NSView()) }
+
+    /// How many rows each list has.
+    var lists: [Int] { tables.map(\.numberOfRows) }
+
+    /// The view that lays out the columns.
+    var columns: NSSplitView? {
+        func split(in view: NSView) -> NSSplitView? {
+            (view as? NSSplitView) ?? view.subviews.lazy.compactMap(split).first
         }
-        return tables(in: window.contentView ?? NSView())
-            .sorted { $0.convert(NSPoint.zero, to: nil).x < $1.convert(NSPoint.zero, to: nil).x }
-            .map(\.numberOfRows)
+        return window.contentView.flatMap(split)
+    }
+
+    /// What VoiceOver reads of each row of `table`. SwiftUI makes that only once something asks for it, as VoiceOver does by
+    /// setting `AXEnhancedUserInterface`, and its elements answer without declaring `NSAccessibilityProtocol`.
+    func labels(ofRowsIn table: NSTableView) throws -> [String] {
+        func ask(_ asks: Bool) {
+            NSApplication.shared.perform(
+                NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: asks, with: "AXEnhancedUserInterface")
+        }
+        func value(_ key: String, of object: NSObject) -> Any? {
+            object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
+        }
+        func label(_ object: NSObject) -> String {
+            let children = value("accessibilityChildren", of: object) as? [NSObject] ?? []
+            return ([value("accessibilityLabel", of: object) as? String ?? ""] + children.map(label)).joined(separator: " ")
+        }
+        ask(true)
+        defer { ask(false) }
+        return try (0..<table.numberOfRows).map {
+            label(try #require(table.rowView(atRow: $0, makeIfNecessary: true))).trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    func resize(to size: CGSize) {
+        window.setContentSize(size)
+        window.layoutIfNeeded()
     }
 
     /// Whether something in the window took a press of the Return key.
