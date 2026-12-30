@@ -809,10 +809,11 @@ struct ComposeView: View {
         }
         // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap
         // anywhere on it expands To and puts the cursor there. VoiceOver reads "To", every address, and a button.
-        // `named`: the row's name is inside the button, so the element that reads "To" covers the drawn "To". Beside
-        // it, hidden, the accessibility audit found the name drawn outside every element and reported it as
-        // "Potentially inaccessible text" with no element (PILLAR-301). The button is mail in a report, name and all.
-        func summary(named: Bool) -> some View {
+        // The row's name is inside the button, before the recipient or (`nameAbove`, at accessibility sizes) on a
+        // line above it, so the element that reads "To" covers the drawn "To". Beside it, hidden, the accessibility
+        // audit found the name drawn outside every element and reported it as "Potentially inaccessible text" with
+        // no element (PILLAR-301). The button is mail in a report, name and all.
+        func summary(nameAbove: Bool) -> some View {
             Button {
                 model.expandTo()
                 // On the next turn, once the field is in place: a focus set before it exists is lost.
@@ -823,19 +824,22 @@ struct ComposeView: View {
             } label: {
                 // The chevron follows the recipient, as in the mockup; the spacer after it keeps the whole row the
                 // tap target.
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    if named {
-                        name.frame(width: labelWidth, alignment: .leading)
-                            .padding(.trailing, 8)
-                    }
-                    HStack(spacing: 6) {
-                        Text(model.toSummary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Theme.textSecondary)
-                        Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 4) {
+                    if nameAbove { name }
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        if !nameAbove {
+                            name.frame(width: labelWidth, alignment: .leading)
+                                .padding(.trailing, 8)
+                        }
+                        HStack(spacing: 6) {
+                            Text(model.toSummary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.down")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.textSecondary)
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
                 .contentShape(Rectangle())
@@ -854,18 +858,23 @@ struct ComposeView: View {
                 // At accessibility sizes the name's column and the Cc/Bcc control leave the field no room on one
                 // line, and at the largest they were wider than the sheet, which pushed everything in it, the bar
                 // too, past the sheet's edges. The name and the control go on a line above the field instead.
-                HStack(alignment: .firstTextBaseline) {
-                    name
-                    Spacer(minLength: 8)
-                    trailing()
+                if collapsed {
+                    // The control over the end of the name's line, inside the button's frame, and read after it.
+                    summary(nameAbove: true).overlay(alignment: .topTrailing) { trailing() }
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        name
+                        Spacer(minLength: 8)
+                        trailing()
+                    }
+                    input
                 }
-                if collapsed { summary(named: false) } else { input }
             } else {
                 // The row's control after its field and chips, whose wrapped lines VoiceOver otherwise read after
                 // it, as it sits on their first line (PILLAR-211).
                 HStack(alignment: .firstTextBaseline) {
                     if collapsed {
-                        summary(named: true)
+                        summary(nameAbove: false)
                     } else {
                         name.frame(width: labelWidth, alignment: .leading)
                         input
