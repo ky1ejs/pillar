@@ -38,9 +38,13 @@ func draw(
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: appearance)
     if let windowSpace { window.colorSpace = windowSpace }
-    window.contentView = host
+    let background = WindowBackground(frame: host.frame)
+    background.addSubview(host)
+    window.contentView = background
     defer { window.close() }
     host.layoutSubtreeIfNeeded()
+    settleLists(in: host)
+    for selection in selections(in: host) { selection.addSubview(SelectionColour(frame: selection.bounds)) }
 
     // Not bitmapImageRepForCachingDisplay: its bitmap has the window's colour space and scale, which are the display's.
     let bitmap = try #require(NSBitmapImageRep(
@@ -51,8 +55,52 @@ func draw(
     ))
     let image = try #require(bitmap.retagging(with: .sRGB))
     image.size = size
-    host.cacheDisplay(in: host.bounds, to: image)
+    background.cacheDisplay(in: background.bounds, to: image)
     return image
+}
+
+/// A list gives its rows their final heights a turn or so of the run loop after the first layout. Waits, for up to 5 s, until
+/// none has changed for 100 ms: nothing says that none will.
+@MainActor
+private func settleLists(in host: NSView) {
+    func heights(in view: NSView) -> [CGFloat] {
+        (view as? NSTableView).map { table in (0..<table.numberOfRows).map { table.rect(ofRow: $0).height } }
+            ?? view.subviews.flatMap(heights)
+    }
+    var last = heights(in: host)
+    guard !last.isEmpty else { return }
+    let deadline = ContinuousClock.now + .seconds(5)
+    var unchangedSince = ContinuousClock.now
+    while ContinuousClock.now - unchangedSince < .milliseconds(100), ContinuousClock.now < deadline {
+        RunLoop.main.run(until: .now + 0.01)
+        host.layoutSubtreeIfNeeded()
+        let now = heights(in: host)
+        if now != last { (last, unchangedSince) = (now, .now) }
+    }
+}
+
+/// The materials under the sidebar's selected rows. The system draws a material into the screen, not the view, which is
+/// black in an image. It lightens a row's text over one in the dark, too, so in a dark image that text is black.
+@MainActor
+private func selections(in view: NSView) -> [NSView] {
+    if let effect = view as? NSVisualEffectView, effect.material == .selection { return [effect] }
+    return view.subviews.flatMap(selections)
+}
+
+/// The window's own background, which the window draws and not the views in it.
+private final class WindowBackground: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        bounds.fill()
+    }
+}
+
+/// Stands in for a selection's material, in the system's flat colour for one in a list without the focus.
+private final class SelectionColour: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.unemphasizedSelectedContentBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+    }
 }
 
 /// A window at the scale it is given. SwiftUI lays out and draws text and images at its window's scale, which is otherwise that
