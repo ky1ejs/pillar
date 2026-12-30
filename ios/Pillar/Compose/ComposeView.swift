@@ -806,34 +806,46 @@ struct ComposeView: View {
         }
         // While To isn't edited it is one line: the first recipient and the count of the others, then a chevron. A tap
         // anywhere on it expands To and puts the cursor there. VoiceOver reads "To", every address, and a button.
-        let summary = Button {
-            model.expandTo()
-            // On the next turn, once the field is in place: a focus set before it exists is lost.
-            Task {
-                await Task.yield()
-                focus = field
+        // `named`: the row's name is inside the button, so the element that reads "To" covers the drawn "To". Beside
+        // it, hidden, the accessibility audit found the name drawn outside every element and reported it as
+        // "Potentially inaccessible text" with no element (PILLAR-301). The button is mail in a report, name and all.
+        func summary(named: Bool) -> some View {
+            Button {
+                model.expandTo()
+                // On the next turn, once the field is in place: a focus set before it exists is lost.
+                Task {
+                    await Task.yield()
+                    focus = field
+                }
+            } label: {
+                // The chevron follows the recipient, as in the mockup; the spacer after it keeps the whole row the
+                // tap target.
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    if named {
+                        name.frame(width: labelWidth, alignment: .leading)
+                            .padding(.trailing, 8)
+                    }
+                    HStack(spacing: 6) {
+                        Text(model.toSummary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .contentShape(Rectangle())
             }
-        } label: {
-            // The chevron follows the name, as in the mockup; the spacer after it keeps the whole row the tap target.
-            HStack(spacing: 6) {
-                Text(model.toSummary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(model.toAddresses)
+            .accessibilityHint("Shows every recipient")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier(ID.toSummary)
+            .redactedMail()
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
-        .accessibilityValue(model.toAddresses)
-        .accessibilityHint("Shows every recipient")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(ID.toSummary)
-        .redactedMail()
         return VStack(alignment: .leading, spacing: 4) {
             if dynamicTypeSize.isAccessibilitySize {
                 // At accessibility sizes the name's column and the Cc/Bcc control leave the field no room on one
@@ -844,13 +856,17 @@ struct ComposeView: View {
                     Spacer(minLength: 8)
                     trailing()
                 }
-                if collapsed { summary } else { input }
+                if collapsed { summary(named: false) } else { input }
             } else {
                 // The row's control after its field and chips, whose wrapped lines VoiceOver otherwise read after
                 // it, as it sits on their first line (PILLAR-211).
                 HStack(alignment: .firstTextBaseline) {
-                    name.frame(width: labelWidth, alignment: .leading)
-                    if collapsed { summary } else { input }
+                    if collapsed {
+                        summary(named: true)
+                    } else {
+                        name.frame(width: labelWidth, alignment: .leading)
+                        input
+                    }
                     trailing()
                         .accessibilitySortPriority(-1)
                 }
