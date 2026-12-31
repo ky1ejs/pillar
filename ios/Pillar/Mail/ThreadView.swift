@@ -26,8 +26,10 @@ struct ThreadView: View {
     @Environment(\.threadTriage) private var triage
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mailtoArrivals) private var mailtoArrivals
-    @State private var archiving = false
+    @State private var triaging = false
     @State private var archiveFailed = false
+    @State private var trashFailed = false
+    @AppStorage(ThreadActionsSide.key) private var actionsSide = ThreadActionsSide.right
     @Environment(\.mailIsCovered) private var coveredFromAbove
     @Environment(\.scenePhase) private var scenePhase
 
@@ -99,34 +101,25 @@ struct ThreadView: View {
         .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail || snoozePickerCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
+        // Within the thumb's reach.
         .toolbar {
             if let triage, !model.messages.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages) {
-                        snoozePicker = SnoozePickerRequest(returnAt: $0)
-                    }
-                }
-            }
-            if let triage, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Archive", systemImage: "archivebox") {
-                        archiving = true
-                        Task {
-                            defer { archiving = false }
-                            do {
-                                try await triage.archive(model.threadID)
-                                dismiss()
-                            } catch {
-                                archiveFailed = true
-                            }
-                        }
-                    }
-                    .disabled(archiving)
-                    .accessibilityIdentifier("thread-archive")
+                switch actionsSide {
+                case .left:
+                    archiveAndTrash(triage)
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+                    moreActions(triage)
+                case .right:
+                    moreActions(triage)
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+                    archiveAndTrash(triage)
                 }
             }
         }
         .alert("Conversation Couldn't Be Archived", isPresented: $archiveFailed) {
+            Button("OK", role: .cancel) {}
+        }
+        .alert("Conversation Couldn't Be Moved to Trash", isPresented: $trashFailed) {
             Button("OK", role: .cancel) {}
         }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
@@ -168,6 +161,47 @@ struct ThreadView: View {
             model.opener.preview = nil
         }
         .onChange(of: model.opener.preview) { if model.opener.preview == nil { previewCoversMail = false } }
+    }
+
+    @ToolbarContentBuilder private func archiveAndTrash(_ triage: ThreadTriageActions) -> some ToolbarContent {
+        if model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+            ToolbarItem(placement: .bottomBar) {
+                Button("Archive", systemImage: "archivebox") {
+                    leave(onFailure: $archiveFailed) { try await triage.archive(model.threadID) }
+                }
+                .disabled(triaging)
+                .accessibilityIdentifier("thread-archive")
+            }
+        }
+        ToolbarItem(placement: .bottomBar) {
+            Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                leave(onFailure: $trashFailed) { try await triage.moveToTrash(model.threadID) }
+            }
+            .disabled(triaging)
+            .accessibilityIdentifier("thread-trash")
+        }
+    }
+
+    private func moreActions(_ triage: ThreadTriageActions) -> some ToolbarContent {
+        ToolbarItem(placement: .bottomBar) {
+            ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages) {
+                snoozePicker = SnoozePickerRequest(returnAt: $0)
+            }
+        }
+    }
+
+    /// Takes the thread out of the list and returns to it, or raises `failed`.
+    private func leave(onFailure failed: Binding<Bool>, _ edit: @escaping @MainActor () async throws -> Void) {
+        triaging = true
+        Task {
+            defer { triaging = false }
+            do {
+                try await edit()
+                dismiss()
+            } catch {
+                failed.wrappedValue = true
+            }
+        }
     }
 }
 

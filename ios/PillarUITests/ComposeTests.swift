@@ -619,7 +619,6 @@ final class ComposeTests: XCTestCase {
     @MainActor
     private func triage(_ threadID: String, action: String, in app: XCUIApplication) {
         openThread(threadID, in: app)
-        if action == "thread-trash" { app.buttons["thread-more-actions"].tap() }
         let button = app.buttons[action]
         XCTAssertTrue(button.appears(within: 10))
         button.tap()
@@ -640,7 +639,7 @@ final class ComposeTests: XCTestCase {
         openThreadLabels(app)
         XCTAssertTrue(app.buttons["Remove Follow Up"].appears(within: 10))
         // Close the menu without altering the label. The thread header lies outside the menu.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.15)).tap()
         XCTAssertTrue(app.buttons["Remove Follow Up"].disappears(within: 5))
     }
 
@@ -1185,6 +1184,9 @@ final class ComposeTests: XCTestCase {
         to.typeText("may")
         let rows = (0..<3).map { app.buttons["compose-suggestion-\($0)"] }
         XCTAssertTrue(rows[2].appears(within: 10), "Three suggestions didn't show for \"may\"")
+        // A hardware keyboard, which `idb` can attach, slides the software one away, and the attachment bar then shows.
+        XCTAssertLessThan(app.keyboards.firstMatch.frame.minY, app.frame.maxY,
+                          "The keyboard is off screen: run on a simulator with no hardware keyboard attached")
         XCTAssertEqual(rows.map(\.label), ["Maya Chen, maya@example.com", "Maya Chen, mchen@studio.example.com",
                                            "May Patel, may@example.com"])
         try assertOrderAndLabels(app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Suggestion"],

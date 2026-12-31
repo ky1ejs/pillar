@@ -135,7 +135,8 @@ struct MainView: View {
         let triage = auth.mailAccountID.map { ThreadTriageActions(auth: auth, mail: mail, accountID: $0) }
         NavigationStack {
             InboxView(mail: mail, accountID: auth.mailAccountID,
-                      onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply)
+                      onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply,
+                      onCompose: startCompose)
                 .safeAreaInset(edge: .bottom) {
                     if !mail.outgoingNotes.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
@@ -155,10 +156,6 @@ struct MainView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }
                             .accessibilityIdentifier(Self.settingsButton)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("New Mail", systemImage: "square.and.pencil", action: startCompose)
-                            .accessibilityIdentifier(Self.composeButton)
                     }
                 }
         }
