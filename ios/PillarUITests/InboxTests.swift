@@ -116,9 +116,11 @@ final class InboxTests: XCTestCase {
 
         lunch.swipeLeft()
         let next = element(app, "thread-t-alias")
-        XCTAssertTrue(next.appears(within: 10), "A swipe left didn't show the thread below")
+        // A page off screen is still in the tree, so these check that it can be touched.
+        let onScreen = NSPredicate(format: "hittable == true")
+        XCTAssertTrue(next.holds(onScreen, within: 10), "A swipe left didn't show the thread below")
         next.swipeRight()
-        XCTAssertTrue(lunch.appears(within: 10), "A swipe right didn't go back to the thread above")
+        XCTAssertTrue(lunch.holds(onScreen, within: 10), "A swipe right didn't go back to the thread above")
     }
 
     @MainActor

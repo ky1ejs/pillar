@@ -137,6 +137,37 @@ struct SearchResultsViewTests {
         #expect(ThreadPagerView.pages(previous: ["a", "b", "c"], live: ["a", "c"], current: "b") == ["a", "b", "c"])
         #expect(ThreadPagerView.pages(previous: ["a", "b"], live: ["new", "a", "b"], current: "b") == ["new", "a", "b"])
         #expect(ThreadPagerView.pages(previous: [], live: [], current: "a") == ["a"])
+        // New mail arrives as the open thread leaves: the one that was below it stays next.
+        #expect(ThreadPagerView.pages(previous: ["a", "b", "c"], live: ["new", "a", "c"], current: "b")
+            == ["new", "a", "b", "c"])
+        #expect(ThreadPagerView.pages(previous: ["a", "b"], live: ["new", "a"], current: "b") == ["new", "a", "b"])
+    }
+
+    /// Decision 0188: a neighbour draws no mail, so it loads nothing from outside.
+    @Test func aNeighbourNotYetOnScreenDrawsNoMail() async throws {
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        try await screen.open(InboxView.ID.row("t-garden"))
+        try await screen.until("the thread shows") { screen.shows(ThreadView.ID.body("m-garden-1")) }
+        #expect(!screen.shows(ThreadView.ID.body("m-news-1")), "The thread above drew its mail")
+        #expect(!screen.shows(ThreadView.ID.body("m-lunch-1")), "The thread below drew its mail")
+    }
+
+    @Test func archiveMovesOnThroughSearchResults() async throws {
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        try await screen.search("Ada")
+        try await screen.until("both of Ada's threads are found") {
+            screen.mail.search.results.map(\.id) == ["t-garden", "t-lunch"] && screen.shows(SearchID.row("t-garden"))
+        }
+        try await screen.open(SearchID.row("t-garden"))
+        try await screen.until("the thread offers Archive") { screen.shows("thread-archive") }
+
+        try await screen.press("thread-archive")
+
+        try await screen.until("the next result shows, not the inbox's next thread") {
+            screen.label(of: ThreadView.ID.subject) == "Lunch on Friday"
+        }
     }
 
     @Test func allMailFindsAndOpensArchivedMailOnlyGmailHolds() async throws {
