@@ -781,7 +781,7 @@ public actor SyncEngine {
             guard !targets.contains(message.id) else { return false }
             // An older queued edit or a response without a date cannot rule out a newer reply.
             guard let snapshotDate = edit.trashSnapshotDate,
-                  let date = Int64(message.internalDate ?? "") else { return true }
+                  let date = message.arrivalMilliseconds else { return true }
             return date > snapshotDate
         }
         return (ids, hasNewerReply)
