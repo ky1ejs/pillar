@@ -1,4 +1,3 @@
-import ComposeFeature
 import MailFeature
 import PillarStore
 import PillarSync
