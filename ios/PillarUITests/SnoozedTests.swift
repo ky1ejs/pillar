@@ -52,7 +52,18 @@ final class SnoozedTests: XCTestCase {
         let dateControl = picker.buttons.firstMatch
         XCTAssertTrue(dateControl.appears(within: 5))
         dateControl.tap()
-        let custom = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: Date.now.addingTimeInterval(3600)))
+        let selected = Date.now.addingTimeInterval(3600)
+        let custom = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: selected))
+        // The calendar opens on the selected date's month, and the day after it can be in the next one.
+        if !Calendar.current.isDate(custom, equalTo: selected, toGranularity: .month) {
+            app.buttons["Next Month"].tap()
+            // Until the old month has gone, the new one's days can't be tapped.
+            let oldDay = app.buttons.matching(NSPredicate(
+                format: "label CONTAINS[c] %@",
+                selected.formatted(.dateTime.month(.wide).day())
+            )).firstMatch
+            XCTAssertTrue(oldDay.disappears(within: 5))
+        }
         let calendarDay = app.buttons.matching(NSPredicate(
             format: "label CONTAINS[c] %@",
             custom.formatted(.dateTime.month(.wide).day())
