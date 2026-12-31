@@ -99,9 +99,17 @@ struct SearchResultsViewTests {
         try await screen.open(InboxView.ID.row("t-garden"))
         let buttons = ["thread-archive", "thread-trash", "thread-more-actions"]
         try await screen.until("the thread's bar shows") { buttons.allSatisfy(screen.shows) }
-        let x = try buttons.map { try #require(screen.elements($0).first).accessibilityFrame.midX }
-        #expect(x[0] < x[1], "Archive is before Trash: \(x)")
-        #expect((x[2] > x[1]) == (side == .left), "More Actions is across from them: \(x)")
+        let centres = try buttons.map {
+            let frame = try #require(screen.elements($0).first).accessibilityFrame
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        print("SearchResultsViewTests: the thread's bar with Archive and Trash \(side): \(centres)")
+        // CI's iPhone Duo gave all three one x: the order then runs down the bar, not across it.
+        let across = Set(centres.map { $0.x.rounded() }).count > 1
+        let places = centres.map { across ? $0.x : $0.y }
+        let order = zip(buttons, places).sorted { $0.1 < $1.1 }.map(\.0)
+        let expected = side == .left ? buttons : [buttons[2], buttons[0], buttons[1]]
+        #expect(order == expected, "\(centres)")
     }
 
     @Test func allMailFindsAndOpensArchivedMailOnlyGmailHolds() async throws {
