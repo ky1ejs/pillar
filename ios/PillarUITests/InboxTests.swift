@@ -98,6 +98,8 @@ final class InboxTests: XCTestCase {
         archive.tap()
 
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        XCTAssertTrue(element(app, "thread-t-alias").holds(NSPredicate(format: "hittable == true"), within: 10),
+                      "Archive didn't show the thread below")
         backToInbox(app)
         XCTAssertTrue(row.disappears(within: 10))
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
@@ -121,6 +123,11 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(next.holds(onScreen, within: 10), "A swipe left didn't show the thread below")
         next.swipeRight()
         XCTAssertTrue(lunch.holds(onScreen, within: 10), "A swipe right didn't go back to the thread above")
+
+        // After swiping, Archive still shows the very next thread, and doesn't skip past it.
+        app.buttons["thread-archive"].tap()
+        XCTAssertTrue(lunch.disappears(within: 10))
+        XCTAssertTrue(next.holds(onScreen, within: 10), "Archive didn't show the thread below")
     }
 
     @MainActor

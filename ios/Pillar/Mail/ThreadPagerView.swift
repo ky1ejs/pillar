@@ -14,7 +14,6 @@ struct ThreadPagerView: View {
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pages: [String]
     @State private var current: String?
     /// The thread the pager came to rest on. `current` changes as a drag passes halfway, which the reader can still
@@ -95,16 +94,14 @@ struct ThreadPagerView: View {
         settled = current
     }
 
-    /// `id` was archived or trashed.
+    /// `id` was archived or trashed. Its page goes in the same update that shows the next one, with no scroll between:
+    /// a page removed while the pager scrolls past it leaves the pager one thread too far down.
     private func leave(_ id: String) {
         guard let index = pages.firstIndex(of: id), index + 1 < pages.count else { return dismiss() }
         let next = pages[index + 1]
         visited.insert(next)
-        withAnimation(reduceMotion ? nil : .default) {
-            current = next
-        } completion: {
-            settle()
-            pages.removeAll { $0 == id && !list().map(\.id).contains($0) }
-        }
+        pages.remove(at: index)
+        current = next
+        settled = next
     }
 }
