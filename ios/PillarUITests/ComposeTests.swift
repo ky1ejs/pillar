@@ -639,7 +639,7 @@ final class ComposeTests: XCTestCase {
         openThreadLabels(app)
         XCTAssertTrue(app.buttons["Remove Follow Up"].appears(within: 10))
         // Close the menu without altering the label. The thread header lies outside the menu.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.15)).tap()
         XCTAssertTrue(app.buttons["Remove Follow Up"].disappears(within: 5))
     }
 
