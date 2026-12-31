@@ -15,7 +15,7 @@ extension GmailMessage {
         return Message(
             id: id,
             threadID: threadId,
-            internalDate: Date(timeIntervalSince1970: TimeInterval(Int64(internalDate ?? "") ?? 0) / 1000),
+            internalDate: Date(timeIntervalSince1970: TimeInterval(arrivalMilliseconds ?? 0) / 1000),
             labelIDs: Set(labelIds ?? []),
             snippet: snippet ?? "",
             headers: MessageHeaders(
