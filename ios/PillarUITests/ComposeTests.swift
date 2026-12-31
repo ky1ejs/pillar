@@ -1184,6 +1184,9 @@ final class ComposeTests: XCTestCase {
         to.typeText("may")
         let rows = (0..<3).map { app.buttons["compose-suggestion-\($0)"] }
         XCTAssertTrue(rows[2].appears(within: 10), "Three suggestions didn't show for \"may\"")
+        // A hardware keyboard, which `idb` can attach, slides the software one away, and the attachment bar then shows.
+        XCTAssertLessThan(app.keyboards.firstMatch.frame.minY, app.frame.maxY,
+                          "The keyboard is off screen: run on a simulator with no hardware keyboard attached")
         XCTAssertEqual(rows.map(\.label), ["Maya Chen, maya@example.com", "Maya Chen, mchen@studio.example.com",
                                            "May Patel, may@example.com"])
         try assertOrderAndLabels(app, ["Cancel", "From", "Send", "To", "Cc/Bcc", "Suggestion"],
