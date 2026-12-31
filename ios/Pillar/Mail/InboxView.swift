@@ -574,9 +574,11 @@ struct InboxView: View {
     }
 
     private func destination(_ route: ThreadRoute) -> some View {
-        ThreadView(
-            model: mail.thread(for: route),
-            remoteImageCache: mail.remoteImageCache, onReply: onReply)
+        // A thread opened from Snoozed has no neighbours.
+        ThreadPagerView(
+            mail: mail, route: route,
+            list: { showsSnoozed ? [] : mail.search.showsResults ? mail.search.results : mail.threads },
+            onReply: onReply)
     }
 
     /// NFR-1: the first time threads show, time the launch.

@@ -589,6 +589,8 @@ final class ComposeTests: XCTestCase {
         let body = element(app, "message-body-m-lunch-1")
         XCTAssertTrue(body.holds(NSPredicate(format: "label CONTAINS %@", "The new place on Elm Street"), within: 10))
         app.buttons["thread-archive"].tap()
+        XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        if app.buttons["BackButton"].exists { backToInbox(app) }
         XCTAssertTrue(element(app, "inbox-row-t-lunch").disappears(within: 10))
         snoozeGarden(app)
 
@@ -623,6 +625,8 @@ final class ComposeTests: XCTestCase {
         XCTAssertTrue(button.appears(within: 10))
         button.tap()
         XCTAssertTrue(element(app, "thread-\(threadID)").disappears(within: 10))
+        // Archive and Trash move on to the next thread, unless that was the last one.
+        if app.buttons["BackButton"].exists { backToInbox(app) }
         XCTAssertTrue(element(app, "inbox-row-\(threadID)").disappears(within: 10))
     }
 

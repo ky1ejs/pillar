@@ -98,9 +98,27 @@ final class InboxTests: XCTestCase {
         archive.tap()
 
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        backToInbox(app)
         XCTAssertTrue(row.disappears(within: 10))
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
         screenshot(app, "archive-inbox")
+    }
+
+    /// A real gesture (decision 0133).
+    @MainActor
+    func testSwipingMovesBetweenThreads() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        let lunch = element(app, "thread-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+
+        lunch.swipeLeft()
+        let next = element(app, "thread-t-alias")
+        XCTAssertTrue(next.appears(within: 10), "A swipe left didn't show the thread below")
+        next.swipeRight()
+        XCTAssertTrue(lunch.appears(within: 10), "A swipe right didn't go back to the thread above")
     }
 
     @MainActor
@@ -116,6 +134,7 @@ final class InboxTests: XCTestCase {
         trash.tap()
 
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        backToInbox(app)
         XCTAssertTrue(row.disappears(within: 10))
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
     }
@@ -130,6 +149,8 @@ final class InboxTests: XCTestCase {
         let archive = app.buttons["thread-archive"]
         XCTAssertTrue(archive.appears(within: 10))
         archive.tap()
+        XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        backToInbox(app)
 
         let retry = app.buttons["Retry Mailbox Edits"]
         XCTAssertTrue(retry.appears(within: 10))
@@ -1063,5 +1084,12 @@ final class InboxTests: XCTestCase {
         screenshot(app, "gmail-access-needed")
         grant.tap()
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't fill")
+    }
+
+    /// Archive and Trash move on to the next thread, so the inbox is a tap away, unless that was the last one.
+    @MainActor
+    private func backToInbox(_ app: XCUIApplication) {
+        let back = app.buttons["BackButton"]
+        if back.exists { back.tap() }
     }
 }

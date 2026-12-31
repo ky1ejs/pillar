@@ -3,7 +3,7 @@ public struct ThreadRoute: Hashable, Sendable {
     public let threadID: String
     /// Opened from search results: a thread out of the inbox is fetched from Gmail, or refreshed, as it opens
     /// (decision 0070).
-    let fromSearch: Bool
+    public let fromSearch: Bool
 
     public init(threadID: String, fromSearch: Bool = false) {
         self.threadID = threadID

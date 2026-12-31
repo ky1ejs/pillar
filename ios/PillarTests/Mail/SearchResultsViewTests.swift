@@ -112,6 +112,33 @@ struct SearchResultsViewTests {
         #expect(order == expected, "\(centres)")
     }
 
+    @Test func archiveAndTrashMoveOnToTheThreadBelowAndBackToTheInboxAfterTheLast() async throws {
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        let threads = screen.mail.threads
+        try #require(threads.count == 3)
+        try await screen.open(InboxView.ID.row(threads[0].id))
+        try await screen.until("the first thread shows") { screen.shows("thread-archive") }
+
+        for (action, next) in [("thread-archive", threads[1]), ("thread-trash", threads[2])] {
+            try await screen.press(action)
+            try await screen.until("\(next.subject) shows") {
+                screen.label(of: ThreadView.ID.subject) == next.subject && screen.shows("thread-archive")
+                    && screen.mail.threads.first?.id == next.id
+            }
+        }
+        try await screen.press("thread-archive")
+        try await screen.until("the inbox is back, empty") {
+            screen.mail.threads.isEmpty && !screen.shows(ThreadView.ID.subject)
+        }
+    }
+
+    @Test func theOpenThreadKeepsItsPlaceWhenItLeavesTheList() {
+        #expect(ThreadPagerView.pages(previous: ["a", "b", "c"], live: ["a", "c"], current: "b") == ["a", "b", "c"])
+        #expect(ThreadPagerView.pages(previous: ["a", "b"], live: ["new", "a", "b"], current: "b") == ["new", "a", "b"])
+        #expect(ThreadPagerView.pages(previous: [], live: [], current: "a") == ["a"])
+    }
+
     @Test func allMailFindsAndOpensArchivedMailOnlyGmailHolds() async throws {
         let screen = try await SearchScreen.open()
         defer { screen.close() }
