@@ -110,12 +110,9 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(row.appears(within: 15))
         row.tap()
 
-        let more = app.buttons["thread-more-actions"]
-        XCTAssertTrue(more.appears(within: 10))
-        more.tap()
         let trash = app.buttons["thread-trash"]
         XCTAssertTrue(trash.appears(within: 10))
-        screenshot(app, "trash-and-label-actions")
+        screenshot(app, "thread-actions")
         trash.tap()
 
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))

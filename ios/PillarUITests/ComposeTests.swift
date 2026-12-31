@@ -619,7 +619,6 @@ final class ComposeTests: XCTestCase {
     @MainActor
     private func triage(_ threadID: String, action: String, in app: XCUIApplication) {
         openThread(threadID, in: app)
-        if action == "thread-trash" { app.buttons["thread-more-actions"].tap() }
         let button = app.buttons[action]
         XCTAssertTrue(button.appears(within: 10))
         button.tap()

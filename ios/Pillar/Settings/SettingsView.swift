@@ -14,6 +14,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     /// Nil while reporting is off, which hides the button.
     @Environment(\.buggerReport) private var buggerReport
+    @AppStorage(ThreadActionsSide.key) private var actionsSide = ThreadActionsSide.right
 
     enum ID {
         static let view = "settings-view"
@@ -25,6 +26,7 @@ struct SettingsView: View {
         static let reportBug = "report-bug-button"
         static let showPhotos = "show-contact-photos"
         static let photosOff = "contact-photos-off"
+        static let actionsSide = "thread-actions-side"
     }
 
     var body: some View {
@@ -54,6 +56,15 @@ struct SettingsView: View {
                         .disabled(auth.isLinking)
                         .accessibilityIdentifier(ID.linkService)
                     }
+                }
+                .listRowBackground(Theme.surface)
+                Section("Archive and Trash buttons") {
+                    Picker("Side", selection: $actionsSide) {
+                        Text("Left").tag(ThreadActionsSide.left)
+                        Text("Right").tag(ThreadActionsSide.right)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier(ID.actionsSide)
                 }
                 .listRowBackground(Theme.surface)
                 contactPhotosSection

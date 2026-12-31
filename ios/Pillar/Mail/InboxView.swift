@@ -22,6 +22,8 @@ struct InboxView: View {
     var onGrantAccess: (() async -> Void)?
     /// Opens the compose sheet on a Reply, Reply All or Forward of a message in an open thread.
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+    /// Opens the compose sheet on a new mail.
+    var onCompose: (() -> Void)?
     @State private var launchToInbox = ""
     @FocusState private var searchFieldFocused: Bool
     @Environment(\.threadTriage) private var triage
@@ -150,6 +152,15 @@ struct InboxView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Snoozed", systemImage: "clock") { showsSnoozed = true }
                         .accessibilityIdentifier("inbox-snoozed")
+                }
+            }
+            // Within the thumb's reach, beside the search field.
+            if let onCompose, !isSelecting {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button("New Mail", systemImage: "square.and.pencil", action: onCompose)
+                        .accessibilityIdentifier(MainView.composeButton)
                 }
             }
             if accountID != nil, triage != nil, isSelecting {

@@ -89,6 +89,21 @@ struct SearchResultsViewTests {
     /// FR-29 for mail the phone never held (decision 0070): with All Mail on, Gmail's search finds an archived thread
     /// no sync stored; its row opens the thread, fetched whole, and it never enters the inbox. With All Mail off, it
     /// isn't found.
+    @Test(arguments: ThreadActionsSide.allCases)
+    func aThreadsArchiveAndTrashSitOnTheChosenSide(side: ThreadActionsSide) async throws {
+        let previous = UserDefaults.standard.string(forKey: ThreadActionsSide.key)
+        UserDefaults.standard.set(side.rawValue, forKey: ThreadActionsSide.key)
+        defer { UserDefaults.standard.set(previous, forKey: ThreadActionsSide.key) }
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        try await screen.open(InboxView.ID.row("t-garden"))
+        let buttons = ["thread-archive", "thread-trash", "thread-more-actions"]
+        try await screen.until("the thread's bar shows") { buttons.allSatisfy(screen.shows) }
+        let x = try buttons.map { try #require(screen.elements($0).first).accessibilityFrame.midX }
+        #expect(x[0] < x[1], "Archive is before Trash: \(x)")
+        #expect((x[2] > x[1]) == (side == .left), "More Actions is across from them: \(x)")
+    }
+
     @Test func allMailFindsAndOpensArchivedMailOnlyGmailHolds() async throws {
         let screen = try await SearchScreen.open()
         defer { screen.close() }
