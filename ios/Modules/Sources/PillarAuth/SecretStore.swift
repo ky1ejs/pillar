@@ -1,3 +1,4 @@
+import PillarSync
 import Foundation
 import Security
 import Synchronization
@@ -10,7 +11,7 @@ public protocol SecretStore: Sendable {
     func delete(_ key: String) throws
 }
 
-package struct KeychainError: Error, Equatable {
+package struct KeychainError: LogSafeError, Equatable {
     // periphery:ignore - read only where Periphery can't see: by the synthesised `==`, and when the error is
     // logged or shown in a debugger, where the OSStatus says what the Keychain refused.
     package var status: OSStatus

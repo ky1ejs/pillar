@@ -326,7 +326,7 @@ func TestTheLargestReportFitsOneOrcaRequest(t *testing.T) {
 				DisplayName string `json:"displayName"`
 			}{long, long})
 		}
-		task, err := taskBody(1<<62, &r, MaxScreenshots, leftOut{MaxAttachments, MaxAttachments, MaxAttachments, 0},
+		task, err := taskBody(1<<62, &r, MaxScreenshots, true, leftOut{MaxAttachments, MaxAttachments, MaxAttachments, 0, MaxAttachments},
 			time.Now())
 		if err != nil || len(task) >= maxTaskJSON {
 			t.Fatalf("worst task JSON is %d bytes, want under %d (%v)", len(task), maxTaskJSON, err)
@@ -649,5 +649,56 @@ func TestADamagedRecordIsRewrittenAtTheStart(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(f.dir, numberedFile)); string(b) != "0\n" {
 		t.Errorf("record = %q", b)
+	}
+}
+
+// Bugger's logs.txt goes to Orca after the screenshots, as text, and leaves
+// the reports folder with them.
+func TestTheAppLogGoesToOrca(t *testing.T) {
+	f := newFixture(t)
+	fake := orcatest.New(t)
+	log := []byte("10:00:00 sync: archive delivery remains queued\n")
+	atts := shots(t, 1)
+	atts = append(atts, attachment{"BE6CAF7A-640B-47E7-894B-060D23DC4F00", logName, "text/plain; charset=utf-8", log})
+	rc := f.receive(t, buggerID, atts)
+	if rc != (Receipt{Number: 1, Screenshots: 1}) {
+		t.Fatalf("receipt = %+v", rc)
+	}
+	f.sender(fake, time.Second).sendDue(context.Background())
+
+	tasks := fake.Tasks()
+	if len(tasks) != 1 || len(tasks[0].Attachments) != 2 {
+		t.Fatalf("tasks = %+v", tasks)
+	}
+	if a := tasks[0].Attachments[1]; a.ContentType != "text/plain" || !bytes.Equal(a.Data, log) {
+		t.Errorf("log attachment = %s %q", a.ContentType, a.Data)
+	}
+	if !strings.Contains(tasks[0].Description, "App log: attached to this task.") {
+		t.Errorf("description:\n%s", tasks[0].Description)
+	}
+	if strings.Contains(f.logs.String(), "archive delivery") {
+		t.Errorf("logs hold the app log:\n%s", f.logs.String())
+	}
+}
+
+func TestALogOrcaWouldRefuseIsLeftOut(t *testing.T) {
+	for name, log := range map[string][]byte{
+		"empty":     {},
+		"not UTF-8": {0xff, 0xfe},
+		"escape":    []byte("a\x1b[31m"),
+		"bidi":      []byte("a\u202eb"),
+		"too big":   bytes.Repeat([]byte("a"), MaxLog+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			rc := f.receive(t, buggerID, []attachment{{"BE6CAF7A-640B-47E7-894B-060D23DC4F00", logName, "text/plain", log}})
+			if rc != (Receipt{Number: 1, Skipped: 1}) {
+				t.Fatalf("receipt = %+v", rc)
+			}
+			r, _, err := f.st.Report(context.Background(), 1)
+			if err != nil || len(r.Attach) != 0 || !strings.Contains(string(r.Task), "1 app log left out") {
+				t.Fatalf("%v %s", err, r.Task)
+			}
+		})
 	}
 }

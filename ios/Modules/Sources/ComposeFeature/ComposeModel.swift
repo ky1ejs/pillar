@@ -195,7 +195,7 @@ public final class ComposeModel: Identifiable {
             in: store.reader, scheduling: .immediate,
             onError: { error in
                 Logger(subsystem: "dev.kylejs.pillar", category: "compose")
-                    .error("send-as observation failed: \(String(describing: error), privacy: .public)")
+                    .error("send-as observation failed: \(logDescription(of: error), privacy: .public)")
             },
             onChange: { [weak self] addresses in self?.addressesChanged(addresses) })
         // After the picker's first fill, which may have picked a From.
@@ -919,7 +919,7 @@ public final class ComposeModel: Identifiable {
         } catch {
             drafts.removeFile(of: attachmentID, draft: id)
             Logger(subsystem: "dev.kylejs.pillar", category: "compose")
-                .error("couldn't attach a file: \(String(describing: error), privacy: .public)")
+                .error("couldn't attach a file: \(logDescription(of: error), privacy: .public)")
             attachFailed()
             return false
         }
@@ -935,7 +935,7 @@ public final class ComposeModel: Identifiable {
             try drafts.keepFile(data, as: attachmentID, draft: id)
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "compose")
-                .error("couldn't keep an attachment: \(String(describing: error), privacy: .public)")
+                .error("couldn't keep an attachment: \(logDescription(of: error), privacy: .public)")
             attachFailed()
             return false
         }

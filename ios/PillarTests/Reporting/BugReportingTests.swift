@@ -1,5 +1,6 @@
 import Bugger
 import Foundation
+import OSLog
 import Testing
 @testable import Pillar
 
@@ -42,11 +43,17 @@ struct BugReportingTests {
         #expect(report.deviceInfo.identifierForVendor == nil)
     }
 
-    /// Bugger attaches an app's logs when it is given a log provider. Pillar gives it none (decision 0091).
-    @Test func reportsCarryNoLogs() async throws {
+    /// A report's log holds what the app logged under its own subsystems, and nothing logged under another's.
+    @Test func reportsCarryTheAppsOwnLog() async throws {
+        let marker = UUID().uuidString
+        Logger(subsystem: "dev.kylejs.pillar", category: "test").error("own \(marker, privacy: .public)")
+        Logger(subsystem: "com.example.sdk", category: "test").error("other \(marker, privacy: .public)")
         let bugger = BugReporting.makeBugger(base: StubReportService.baseURL, session: StubReportService.makeSession())
-        let logs = try await bugger.collectLogs()
-        #expect(logs == nil)
+        let logs = try #require(try await bugger.collectLogs())
+        let text = String(decoding: logs.data, as: UTF8.self)
+        #expect(logs.filename == "logs.txt")
+        #expect(text.contains("error test: own \(marker)"))
+        #expect(!text.contains("other \(marker)"))
     }
 
     @Test func aBuildWithNoServiceURLHasNoReporting() {

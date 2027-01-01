@@ -435,7 +435,7 @@ public final class AuthModel {
             restoredState = .signedOut(nil)
         } catch {
             // A session is kept and Google hasn't said it is gone: stay signed in and retry later.
-            log.notice("couldn't restore the session now: \(String(describing: error), privacy: .public)")
+            log.notice("couldn't restore the session now: \(logDescription(of: error), privacy: .public)")
             restoredState = .signedInCantRefresh
         }
         guard restoredState == .signedOut(nil) else {
@@ -612,7 +612,7 @@ public final class AuthModel {
             await endSession(.sessionEnded)
             return false
         case .failure(let error):
-            log.notice("asking Google for Gmail access didn't finish: \(String(describing: error), privacy: .public)")
+            log.notice("asking Google for Gmail access didn't finish: \(logDescription(of: error), privacy: .public)")
             return false
         case .success(let result):
             guard result.account?.userID == expected.userID else {
@@ -765,7 +765,7 @@ public final class AuthModel {
             do {
                 try await self.onSignOut()
             } catch {
-                self.log.error("couldn't clear the account's data: \(String(describing: error), privacy: .public)")
+                self.log.error("couldn't clear the account's data: \(logDescription(of: error), privacy: .public)")
                 return false
             }
             if epoch == self.sessionEpoch {
@@ -797,7 +797,7 @@ public final class AuthModel {
         do {
             try secrets.write(try JSONEncoder().encode(marker), for: Self.sessionKey)
         } catch {
-            log.error("couldn't keep the account cleanup marker: \(String(describing: error), privacy: .public)")
+            log.error("couldn't keep the account cleanup marker: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -841,7 +841,7 @@ public final class AuthModel {
             try secrets.write(try JSONEncoder().encode(owed), for: Self.owedCodeKey)
             owedIsKept = true
         } catch {
-            log.error("couldn't keep the server auth code in the Keychain: \(String(describing: error), privacy: .public)")
+            log.error("couldn't keep the server auth code in the Keychain: \(logDescription(of: error), privacy: .public)")
             owedIsKept = false
         }
         setRecord(.owed(owed))
@@ -921,7 +921,7 @@ public final class AuthModel {
             forgetOwedCode()
             cancelHandOffWork()
             setNotLinked(Self.handOffMessage(for: error))
-            log.error("mail service refused the server auth code: \(String(describing: error), privacy: .public)")
+            log.error("mail service refused the server auth code: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -1023,7 +1023,7 @@ public final class AuthModel {
         do {
             try secrets.write(try JSONEncoder().encode(KeptSession(account: account, handOff: handOff)), for: Self.sessionKey)
         } catch {
-            log.error("couldn't keep the session record: \(String(describing: error), privacy: .public)")
+            log.error("couldn't keep the session record: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -1033,7 +1033,7 @@ public final class AuthModel {
         do {
             data = try secrets.read(key)
         } catch {
-            log.error("couldn't read \(key, privacy: .public): \(String(describing: error), privacy: .public)")
+            log.error("couldn't read \(key, privacy: .public): \(logDescription(of: error), privacy: .public)")
             return .unreadable
         }
         guard let data else { return .absent }
@@ -1045,7 +1045,7 @@ public final class AuthModel {
         do {
             try secrets.delete(Self.sessionKey)
         } catch {
-            log.error("couldn't delete the session record: \(String(describing: error), privacy: .public)")
+            log.error("couldn't delete the session record: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -1061,7 +1061,7 @@ public final class AuthModel {
         do {
             try secrets.delete(Self.owedCodeKey)
         } catch {
-            log.error("couldn't delete the owed code: \(String(describing: error), privacy: .public)")
+            log.error("couldn't delete the owed code: \(logDescription(of: error), privacy: .public)")
         }
     }
 

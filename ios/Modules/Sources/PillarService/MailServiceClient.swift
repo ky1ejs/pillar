@@ -29,7 +29,7 @@ public struct ServiceAuthStatus: Equatable, Sendable {
 }
 
 /// Why a call to the mail service failed.
-public enum MailServiceError: Error, Equatable, Sendable {
+public enum MailServiceError: LogSafeError, Equatable, Sendable {
     /// No HTTP answer: the service or the tailnet is down, or the request timed out.
     case unreachable
     /// An HTTP answer other than 2xx, or a 2xx whose body isn't what the document says. `reason` is the service's

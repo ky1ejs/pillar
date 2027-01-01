@@ -118,13 +118,13 @@ public final class MailModel {
         // domain's icon.
         if let sharedMailboxes {
             do { try store.forgetOpenedDomains(where: sharedMailboxes.contains) } catch {
-                log.error("couldn't forget listed domains: \(Self.diagnostic(for: error), privacy: .public)")
+                log.error("couldn't forget listed domains: \(logDescription(of: error), privacy: .public)")
             }
         }
         // Immediate: the first value is read here, so a launch with cached mail shows it on its first frame.
         observation = MailStore.inbox.start(
             in: store.reader, scheduling: .immediate,
-            onError: { [log] error in log.error("inbox observation failed: \(String(describing: error), privacy: .public)") },
+            onError: { [log] error in log.error("inbox observation failed: \(logDescription(of: error), privacy: .public)") },
             onChange: { [weak self] threads in self?.threads = threads })
         outgoingObservation = MailStore.outgoingActivity.start(
             in: store.reader, scheduling: .immediate,
@@ -132,7 +132,7 @@ public final class MailModel {
             onChange: { [weak self] activity in self?.outgoingActivity = activity })
         labelObservation = MailStore.userLabelCatalog.start(
             in: store.reader, scheduling: .immediate,
-            onError: { [log] error in log.error("label observation failed: \(String(describing: error), privacy: .public)") },
+            onError: { [log] error in log.error("label observation failed: \(logDescription(of: error), privacy: .public)") },
             onChange: { [weak self] labels in self?.userLabels = labels })
     }
 
@@ -203,7 +203,7 @@ public final class MailModel {
     /// The last sync failure, as a bug report carries it (`BugReporting`): the error's type and, for a refusal from
     /// Gmail, its status and machine reason codes. Never Gmail's message text and never mail. Nil once a sync
     /// succeeds.
-    public var lastFailureDiagnostic: String? { syncFailure.map(Self.diagnostic(for:)) }
+    public var lastFailureDiagnostic: String? { syncFailure.map(logDescription(of:)) }
 
     /// The note above the list, in every state but `.failed`, whose placeholder says it instead. So a failed sync
     /// over an empty cached inbox isn't read as no mail.
@@ -250,7 +250,7 @@ public final class MailModel {
         } catch is CancellationError {
             // Sign-out cancelled it; `eraseAll()` resets the state.
         } catch {
-            log.error("sync failed: \(String(describing: error), privacy: .public)")
+            log.error("sync failed: \(logDescription(of: error), privacy: .public)")
             syncFailure = error
         }
     }
@@ -293,7 +293,7 @@ public final class MailModel {
         do {
             try await attachments.removeFilesOfDeletedMessages()
         } catch {
-            log.error("couldn't remove deleted messages' files: \(String(describing: error), privacy: .public)")
+            log.error("couldn't remove deleted messages' files: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -304,17 +304,17 @@ public final class MailModel {
         do {
             try await remoteImageCache?.removeAllFiles()
         } catch {
-            log.error("couldn't remove the remote image files: \(String(describing: error), privacy: .public)")
+            log.error("couldn't remove the remote image files: \(logDescription(of: error), privacy: .public)")
         }
         do {
             try await domainIcons?.removeAll()
         } catch {
-            log.error("couldn't remove the domain icon files: \(String(describing: error), privacy: .public)")
+            log.error("couldn't remove the domain icon files: \(logDescription(of: error), privacy: .public)")
         }
         do {
             try await attachments.removeAllFiles()
         } catch {
-            log.error("couldn't remove the attachment files: \(String(describing: error), privacy: .public)")
+            log.error("couldn't remove the attachment files: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -330,7 +330,7 @@ public final class MailModel {
             do {
                 try store.eraseAll()
             } catch {
-                log.error("couldn't erase the store: \(String(describing: error), privacy: .public)")
+                log.error("couldn't erase the store: \(logDescription(of: error), privacy: .public)")
             }
             // At once, so the next scenario's views never show a row the erase took away.
             threads = []
@@ -384,22 +384,6 @@ public final class MailModel {
         case AccessTokenError.missingGmailAccess: true
         case GmailError.http(_, let reason?): reason.kind == .missingScope
         default: false
-        }
-    }
-
-    /// The error's type and codes only: for a bug report, which must carry no mail and no text from Gmail.
-    static func diagnostic(for error: any Error) -> String {
-        switch error {
-        case GmailError.http(let status, let reason):
-            "GmailError.http status=\(status) reason=\(reason?.description ?? "none")"
-        case let error as GmailError:
-            "GmailError.\(error)"
-        case let error as AccessTokenError:
-            "AccessTokenError.\(error)"
-        case let error as URLError:
-            "URLError code=\(error.code.rawValue)"
-        default:
-            "\(type(of: error))"
         }
     }
 }
@@ -461,7 +445,7 @@ public final class ThreadModel {
             in: store.reader, scheduling: .immediate,
             onError: { error in
                 Logger(subsystem: "dev.kylejs.pillar", category: "mail")
-                    .error("thread observation failed: \(String(describing: error), privacy: .public)")
+                    .error("thread observation failed: \(logDescription(of: error), privacy: .public)")
             },
             onChange: { [weak self] messages in self?.messages = messages })
     }
@@ -487,7 +471,7 @@ public final class ThreadModel {
             fetchState = .failed(Self.message(for: GmailError.notFound))
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
-                .error("thread fetch failed: \(MailModel.diagnostic(for: error), privacy: .public)")
+                .error("thread fetch failed: \(logDescription(of: error), privacy: .public)")
             // A stored copy opens as it is (no connection, say); with nothing stored, say why, with a retry.
             fetchState = messages.isEmpty ? .failed(Self.message(for: error)) : .idle
             if !messages.isEmpty { fetched = true }
@@ -513,7 +497,7 @@ public final class ThreadModel {
             }.value
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
-                .notice("verdict fetch failed: \(MailModel.diagnostic(for: error), privacy: .public)")
+                .notice("verdict fetch failed: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -538,7 +522,7 @@ public final class ThreadModel {
         } catch {
             markedRead.subtract(messageIDs)
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
-                .error("couldn't mark a thread read: \(MailModel.diagnostic(for: error), privacy: .public)")
+                .error("couldn't mark a thread read: \(logDescription(of: error), privacy: .public)")
         }
     }
 
@@ -561,7 +545,7 @@ public final class ThreadModel {
             domainIcons?.opened(domains)
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "mail")
-                .error("couldn't record opened domains: \(MailModel.diagnostic(for: error), privacy: .public)")
+                .error("couldn't record opened domains: \(logDescription(of: error), privacy: .public)")
         }
     }
 
