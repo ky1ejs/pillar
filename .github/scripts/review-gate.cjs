@@ -33,17 +33,23 @@ function admins(github, context) {
   };
 }
 
-// The open PR into the default branch that a PR events run was for, if any. The run's own list of PRs is empty for
-// a fork, so this looks it up by its head branch, which only one open PR into a branch can have.
+// Whether main's rules hold the PR: it targets the default branch, or it is in a stack of PRs that does (decision
+// 0189). GitHub requires main's checks of every PR in a stack, whatever branch each one targets.
+function headsForDefault(context, pull) {
+  const main = context.payload.repository.default_branch;
+  return pull.base.ref === main || pull.stack?.base?.ref === main;
+}
+
+// The open PR bound for the default branch that a PR events run was for, if any. The run's own list of PRs is empty
+// for a fork, so this looks it up by its head branch.
 async function pullForRun({ github, context }) {
   const run = context.payload.workflow_run;
   const { data } = await github.rest.pulls.list({
     ...context.repo,
     state: "open",
-    base: context.payload.repository.default_branch,
     head: `${run.head_repository.owner.login}:${run.head_branch}`,
   });
-  return data[0] ?? null;
+  return data.find((pull) => headsForDefault(context, pull)) ?? null;
 }
 
 // Every push to a branch since it was last created, newest first, from the repository's activity log.
@@ -153,7 +159,7 @@ async function evaluate(gate, pull) {
 async function runGate({ github, context, core }, { attempts = 5, delayMs = 3000 } = {}) {
   const pull = await pullForRun({ github, context });
   if (!pull) {
-    core.info("No open PR into the default branch matches this run.");
+    core.info("No open PR bound for the default branch matches this run.");
     return null;
   }
   const gate = { github, context, isAdmin: admins(github, context), attempts, delayMs };
@@ -166,10 +172,10 @@ async function runGate({ github, context, core }, { attempts = 5, delayMs = 3000
       const others = await github.paginate(github.rest.pulls.list, {
         ...context.repo,
         state: "open",
-        base: context.payload.repository.default_branch,
         per_page: 100,
       });
-      for (const other of others.filter((p) => p.head.sha === pull.head.sha && p.number !== pull.number)) {
+      const same = (p) => p.head.sha === pull.head.sha && p.number !== pull.number && headsForDefault(context, p);
+      for (const other of others.filter(same)) {
         const passed = await evaluate(gate, other);
         if (passed.state === "success") {
           verdict = { state: "success", description: `Passed as #${other.number}: ${passed.description}` };
