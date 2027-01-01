@@ -5,6 +5,18 @@ final class SnoozedTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// The system's More Actions menu snoozes; then the row in Snoozed must open.
+    @MainActor
+    func testASnoozedConversationOpens() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        schedule("t-garden", in: app, preset: "snooze-one-hour")
+        openSnoozed(app)
+        let row = element(app, "snoozed-row-t-garden")
+        XCTAssertTrue(row.appears(within: 10))
+        row.tap()
+        XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "The snoozed conversation didn't open")
+    }
+
     @MainActor
     func testOfflineSchedulesAreSortedRescheduledAndRestored() {
         let fixture = SharedApp.start(auth: "signed-in", gmail: "fixture")
