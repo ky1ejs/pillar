@@ -96,7 +96,7 @@ struct ThreadView: View {
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
                         MessageView(item: item, attachments: model.attachments, opener: model.opener, remoteImageCache: remoteImageCache, onReply: onReply)
-                            .padding()
+                            .padding(.vertical)
                             .redactedMail()
                     }
                 }
@@ -294,6 +294,7 @@ struct MessageView: View {
         let message = item.message
         VStack(alignment: .leading, spacing: 6) {
             MessageHeader(message: message)
+                .padding(.horizontal)
             let content = MessageContent(item)
             switch content.body {
             case .html(let html):
@@ -305,12 +306,15 @@ struct MessageView: View {
                     remoteImageCache: remoteImageCache
                 ) {
                     footer(content)
+                        .padding(.horizontal)
                 }
             case .plain(let text):
                 PlainMailText(text: text)
                     .padding(.top, 4)
+                    .padding(.horizontal)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 footer(content)
+                    .padding(.horizontal)
             case nil:
                 // A body that was never fetched, or a mail with no text part. With attachments, the list is the
                 // body; with none, the placeholder says so, so the space is never blank (FR-27).
@@ -319,9 +323,11 @@ struct MessageView: View {
                         .italic()
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
+                        .padding(.horizontal)
                         .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 }
                 footer(content)
+                    .padding(.horizontal)
             }
         }
     }

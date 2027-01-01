@@ -40,10 +40,16 @@ enum MailHTML {
     /// defaults for a mail that sets none (decision 0068): the system font and the app's tint for links. The mail's
     /// own rules beat each default: the font is set on the root, so a font the mail sets on its body or anything in
     /// it wins, and the link colour and an image's scaled height sit in `:where()`, which counts for nothing against
-    /// any selector of the mail's. The body keeps WebKit's own margin, as Safari shows the same markup.
+    /// any selector of the mail's.
+    ///
+    /// The web view spans the screen, so the side margin is the page's: 16 pixels, as the header above it has, which
+    /// a mail's own `body` margin replaces (decision 0191).
     ///
     /// A link takes the tint only in a body with no `link` attribute: WebKit applies `<body link>` as its own
     /// default link colour, which any rule of the app's would beat.
+    ///
+    /// A `<pre>` wraps unless the mail says otherwise (decision 0190): a long quoted line would zoom the whole mail
+    /// out.
     ///
     /// An image's height follows its scaled width (`height:auto`) only where it declares a width and height that
     /// aren't percents; `heldImages` pins that box to the declared shape. An image with a percent keeps the height it
@@ -55,7 +61,8 @@ enum MailHTML {
         <meta name="viewport" content="width=device-width, initial-scale=1">\
         <meta name="color-scheme" content="light">\
         <style>html{-webkit-text-size-adjust:100%;font-family:-apple-system}body{overflow-wrap:break-word}\
-        :where(body:not([link]) a:link){color:\(linkColor)}img{max-width:100%}\
+        :where(body){margin-left:16px;margin-right:16px}\
+        :where(body:not([link]) a:link){color:\(linkColor)}:where(pre){white-space:pre-wrap}img{max-width:100%}\
         :where(img[width][height]:not([width$="%"]):not([height$="%"])){height:auto}</style>
         """
 
@@ -612,10 +619,12 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// Undoes the reader's pinch zoom, so the mail opens again as a new page would. `pageZoom`, which fits a wide mail
     /// to the view, stays.
     func undoReaderZoom() {
+        #if !os(macOS)
         let scrollView = webView.scrollView
         guard let openingScale, scrollView.zoomScale != openingScale || scrollView.contentOffset != .zero else { return }
         scrollView.setZoomScale(openingScale, animated: false)
         scrollView.contentOffset = .zero
+        #endif
     }
 
     private func show(_ html: String) async throws {
@@ -800,7 +809,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             guard this == measurement, let measured = (value as? NSNumber)?.doubleValue else { return }
             let height = MailHeight.height(measured: measured * webView.pageZoom)
             self.height = height
+            #if !os(macOS)
             openingScale = openingScale ?? webView.scrollView.zoomScale
+            #endif
             onHeight?(height)
         }
     }
@@ -946,6 +957,7 @@ struct MailWebView<Footer: View>: View {
                 PlainMailText(text: text)
                     .accessibilityIdentifier(accessibilityID)
                     .padding(.top, 4)
+                    .padding(.horizontal)
                     #if DEBUG
                     .onAppear { onFallbackShown?(text) }
                     #endif
@@ -960,7 +972,6 @@ struct MailWebView<Footer: View>: View {
                     .frame(height: height ?? 28)
                     .opacity(height == nil ? 0 : 1)
                     .accessibilityHidden(height == nil)
-                    .clipShape(.rect(cornerRadius: 6))
                     .overlay {
                         if height == nil {
                             Color.clear

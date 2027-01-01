@@ -23,7 +23,7 @@ struct ThreadAvatarTests {
             snippet: "", headers: MessageHeaders(subject: "Lunch", from: sender, to: to, cc: cc))
     }
 
-    /// Every message of a thread, as `MessageView`s, has a 40 pt circle at its leading edge, Sam's own included.
+    /// Every message of a thread, as `MessageView`s, has a 40 pt circle 16 pt in from its leading edge, Sam's own included.
     @Test(arguments: [DynamicTypeSize.large, .accessibility5])
     func everyMessageHasAnAvatarAtTheLeadingEdge(size: DynamicTypeSize) throws {
         let thread = openThread("t", in: try MailStore.inMemory())
@@ -38,7 +38,7 @@ struct ThreadAvatarTests {
             let circle = try #require(try bounds(of: DrawnInitials(sender: sender).color, in: all), "No avatar for \(sender.name)")
             let values = "\(size), \(sender.name): circle \(circle), thread \(all.size)"
             #expect(abs(circle.width - AvatarView.size) <= 1 && abs(circle.height - AvatarView.size) <= 1, "\(values)")
-            #expect(circle.minX <= 1, "The avatar isn't at the leading edge: \(values)")
+            #expect(abs(circle.minX - 16) <= 1, "The avatar isn't at the leading edge: \(values)")
         }
     }
 
