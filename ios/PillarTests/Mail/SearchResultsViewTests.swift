@@ -151,6 +151,11 @@ struct SearchResultsViewTests {
         try await screen.until("the thread shows") { screen.shows(ThreadView.ID.body("m-garden-1")) }
         #expect(!screen.shows(ThreadView.ID.body("m-news-1")), "The thread above drew its mail")
         #expect(!screen.shows(ThreadView.ID.body("m-lunch-1")), "The thread below drew its mail")
+        // The opened thread is the one on screen, not only in the tree.
+        try await screen.until("the opened thread is on screen") {
+            let x = screen.elements(ThreadView.ID.body("m-garden-1")).first?.accessibilityFrame.midX ?? -1
+            return (0...390).contains(x)
+        }
     }
 
     @Test func archiveMovesOnThroughSearchResults() async throws {

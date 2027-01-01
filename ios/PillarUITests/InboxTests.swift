@@ -130,6 +130,27 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(next.holds(onScreen, within: 10), "Archive didn't show the thread below")
     }
 
+    /// The system's snooze sheet. The thread leaves the inbox under the pager, which must stay on it.
+    @MainActor
+    func testSnoozingTheOpenThreadKeepsItOnScreen() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        let more = app.buttons["thread-more-actions"]
+        XCTAssertTrue(more.appears(within: 10))
+        more.tap()
+        app.buttons["thread-snooze"].tap()
+        app.buttons["snooze-one-hour"].tap()
+        let save = app.buttons["snooze-save"]
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 10))
+        // Archive goes once the thread is out of the inbox.
+        XCTAssertTrue(app.buttons["thread-archive"].disappears(within: 10))
+        XCTAssertTrue(element(app, "thread-t-alias").holds(NSPredicate(format: "hittable == true"), within: 10),
+                      "The pager moved off the snoozed thread")
+    }
+
     @MainActor
     func testTrashFromThreadDetail() {
         let app = start(auth: "signed-in", gmail: "fixture")

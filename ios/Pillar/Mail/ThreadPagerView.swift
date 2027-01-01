@@ -15,10 +15,15 @@ struct ThreadPagerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var pages: [String]
-    @State private var current: String?
-    /// The thread the pager came to rest on. `current` changes as a drag passes halfway, which the reader can still
-    /// take back, so what counts as on screen waits for the scroll to stop.
-    @State private var settled: String?
+    @State private var position: ScrollPosition
+    /// The thread the reader is on: the one the bar acts on. It changes only when a scroll the reader made comes to
+    /// rest, so a drag taken back changes nothing.
+    @State private var settled: String
+    /// The index of the page on screen, from the scroll view's own geometry.
+    @State private var shown = 0
+    @State private var isIdle = true
+    /// Whether the scroll view has moved since it last rested. It can report coming to rest without having moved.
+    @State private var moved = false
     /// The threads that have been on screen. Only these show their mail: a neighbour nobody opened must not load its
     /// remote images or be marked read.
     @State private var visited: Set<String>
@@ -30,7 +35,7 @@ struct ThreadPagerView: View {
         self.list = list
         self.onReply = onReply
         _pages = State(initialValue: Self.pages(previous: [], live: list().map(\.id), current: route.threadID))
-        _current = State(initialValue: route.threadID)
+        _position = State(initialValue: ScrollPosition(id: route.threadID))
         _settled = State(initialValue: route.threadID)
         _visited = State(initialValue: [route.threadID])
     }
@@ -60,14 +65,32 @@ struct ThreadPagerView: View {
             .scrollTargetLayout()
         }
         .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $current)
+        .scrollPosition($position)
         .scrollIndicators(.hidden)
         .navigationBarTitleDisplayMode(.inline)
         .onScrollPhaseChange { _, phase in
-            if phase == .idle { settle() }
+            isIdle = phase == .idle
+            if !isIdle {
+                moved = true
+            } else if moved {
+                moved = false
+                settle()
+            } else {
+                holdPlace()
+            }
         }
+        // The lazy stack doesn't always hold its place when the list changes or a sheet closes, and can open short of
+        // the thread asked for. A page that moved without a scroll is put back.
+        .onScrollGeometryChange(for: Int.self) { geometry in
+            let width = geometry.containerSize.width
+            return width > 0 ? Int((geometry.contentOffset.x / width).rounded()) : 0
+        } action: { _, page in
+            shown = page
+            if isIdle { holdPlace() }
+        }
+        .onChange(of: pages) { position.scrollTo(id: settled) }
         .onChange(of: threads.map(\.id)) { _, live in
-            pages = Self.pages(previous: pages, live: live, current: current ?? route.threadID)
+            pages = Self.pages(previous: pages, live: live, current: settled)
         }
     }
 
@@ -89,19 +112,22 @@ struct ThreadPagerView: View {
     }
 
     private func settle() {
-        guard let current else { return }
-        visited.insert(current)
-        settled = current
+        guard pages.indices.contains(shown) else { return }
+        settled = pages[shown]
+        visited.insert(settled)
+    }
+
+    private func holdPlace() {
+        if pages.indices.contains(shown), pages[shown] != settled { position.scrollTo(id: settled) }
     }
 
     /// `id` was archived or trashed. Its page goes in the same update that shows the next one, with no scroll between:
     /// a page removed while the pager scrolls past it leaves the pager one thread too far down.
     private func leave(_ id: String) {
         guard let index = pages.firstIndex(of: id), index + 1 < pages.count else { return dismiss() }
-        let next = pages[index + 1]
-        visited.insert(next)
+        settled = pages[index + 1]
+        visited.insert(settled)
         pages.remove(at: index)
-        current = next
-        settled = next
+        position.scrollTo(id: settled)
     }
 }
