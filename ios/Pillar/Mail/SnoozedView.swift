@@ -70,25 +70,25 @@ struct SnoozedView: View {
         HStack {
             Button { onOpen(ThreadRoute(threadID: conversation.id, fromSearch: true)) } label: {
                 HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let subject = conversation.subject {
-                        Text(subject.isEmpty ? "(no subject)" : subject)
-                    } else {
-                        Text("Conversation Not Downloaded")
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let subject = conversation.subject {
+                            Text(subject.isEmpty ? "(no subject)" : subject)
+                        } else {
+                            Text("Conversation Not Downloaded")
+                        }
+                        Text(conversation.returnAt, format: returnFormat)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Text("Returns \(conversation.returnAt.formatted(returnFormat))"))
+                            .accessibilityIdentifier("snoozed-return-\(conversation.id)")
                     }
-                    Text(conversation.returnAt, format: returnFormat)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(Text("Returns \(conversation.returnAt.formatted(returnFormat))"))
-                        .accessibilityIdentifier("snoozed-return-\(conversation.id)")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .redactedMail()
-                .accessibilityElement(children: .combine)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .redactedMail()
+                    .accessibilityElement(children: .combine)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
