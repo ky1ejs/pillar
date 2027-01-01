@@ -9,6 +9,8 @@ import UIKit
 struct SnoozedView: View {
     let actions: ThreadTriageActions
     var onRefresh: (() async -> Void)?
+    /// Opens the thread of a tapped row.
+    var onOpen: (ThreadRoute) -> Void = { _ in }
 
     @Environment(\.mailIsCovered) private var coveredFromAbove
     @Environment(\.mailtoArrivals) private var mailtoArrivals
@@ -66,7 +68,8 @@ struct SnoozedView: View {
 
     private func row(_ conversation: MailStore.SnoozedConversation) -> some View {
         HStack {
-            NavigationLink(value: ThreadRoute(threadID: conversation.id, fromSearch: true)) {
+            Button { onOpen(ThreadRoute(threadID: conversation.id, fromSearch: true)) } label: {
+                HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     if let subject = conversation.subject {
                         Text(subject.isEmpty ? "(no subject)" : subject)
@@ -82,7 +85,14 @@ struct SnoozedView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .redactedMail()
                 .accessibilityElement(children: .combine)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("snoozed-row-\(conversation.id)")
             Menu("Snooze Actions", systemImage: "ellipsis.circle") {
                 Button("Change Snooze Time…", systemImage: "clock") { reschedule = conversation }

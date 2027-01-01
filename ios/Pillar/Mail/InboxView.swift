@@ -36,6 +36,7 @@ struct InboxView: View {
     @State private var triageFailed = false
     @State private var selectedRoute: ThreadRoute?
     @State private var showsSnoozed = false
+    @State private var snoozedRoute: ThreadRoute?
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var isApplyingEdit = false
@@ -191,7 +192,10 @@ struct InboxView: View {
         // A minimized bar expands during the thread push, shifting the list beneath the transition.
         .toolbarMinimizationBehavior(.never, for: .navigationBar)
         .navigationDestination(isPresented: $showsSnoozed) {
-            if let triage { SnoozedView(actions: triage, onRefresh: onRefresh) }
+            if let triage {
+                SnoozedView(actions: triage, onRefresh: onRefresh) { snoozedRoute = $0 }
+                    .navigationDestination(item: $snoozedRoute, destination: destination)
+            }
         }
         .navigationDestination(for: ThreadRoute.self, destination: destination)
         .navigationDestination(item: $selectedRoute, destination: destination)
