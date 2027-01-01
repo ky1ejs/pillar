@@ -4,6 +4,8 @@
 
 ## What the gate passes
 
+The gate judges every PR bound for `main`: one that targets it, and one in a GitHub stack whose base is `main`, which GitHub holds to `main`'s rules whatever branch it targets (decision 0189).
+
 `.github/workflows/review-gate.yml` sets the `review-gate` commit status on a pull request's latest commit. Its logic is `.github/scripts/review-gate.cjs`, tested by `review-gate.test.cjs` beside it. The status is success in three cases:
 
 - **Admins made every push.** A repository admin opened the pull request from a branch of this repository, and admins made every push to that branch since it was created, the creating push included. The repository's activity log shows who pushed. An admin who pushes commits vouches for them, whoever wrote them.
