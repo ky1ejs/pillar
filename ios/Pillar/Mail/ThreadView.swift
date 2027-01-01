@@ -15,16 +15,20 @@ import SwiftUI
 /// be (`ThreadModel.fetchIfOutOfInbox()`, decision 0070).
 struct ThreadView: View {
     @State var model: ThreadModel
+    /// Whether this is the thread on screen, of those `ThreadPagerView` holds. Only it has the bottom bar, is fetched
+    /// and is marked read.
+    var isCurrent = true
     /// Opens the compose sheet on a Reply, Reply All or Forward of a message (`MainView`). Nil hides the actions.
     var remoteImageCache: RemoteImageCache?
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+    /// Called once the thread is archived or trashed.
+    var onLeave: () -> Void = {}
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
     @State private var snoozePicker: SnoozePickerRequest?
     @State private var snoozePickerCoversMail = false
     @Environment(\.threadTriage) private var triage
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.mailtoArrivals) private var mailtoArrivals
     @State private var triaging = false
     @State private var archiveFailed = false
@@ -35,16 +39,16 @@ struct ThreadView: View {
 
     /// The messages open in front of the user that Gmail verified: none while the app isn't in use, when a push can
     /// sync mail nobody has seen into the thread left on screen.
-    private var openedMessageIDs: [String] { scenePhase == .active ? model.verifiedMessageIDs : [] }
+    private var openedMessageIDs: [String] { isCurrent && scenePhase == .active ? model.verifiedMessageIDs : [] }
 
     /// The unread messages open in front of the user: none while the app isn't in use, as above, or while the account
     /// that would mark them read is still being restored.
     private var unreadOnScreen: Set<String> {
-        scenePhase == .active && triage != nil ? model.unreadMessageIDs : []
+        isCurrent && scenePhase == .active && triage != nil ? model.unreadMessageIDs : []
     }
 
     /// Whether the thread is open in front of the user with nothing in it unread, just marked or read elsewhere.
-    private var isReadOnScreen: Bool { scenePhase == .active && model.isRead }
+    private var isReadOnScreen: Bool { isCurrent && scenePhase == .active && model.isRead }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -103,7 +107,7 @@ struct ThreadView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Within the thumb's reach.
         .toolbar {
-            if let triage, !model.messages.isEmpty {
+            if isCurrent, let triage, !model.messages.isEmpty {
                 switch actionsSide {
                 case .left:
                     archiveAndTrash(triage)
@@ -123,7 +127,8 @@ struct ThreadView: View {
             Button("OK", role: .cancel) {}
         }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
-        .task {
+        .task(id: isCurrent) {
+            guard isCurrent else { return }
             await model.fetchIfOutOfInbox()
             await model.fetchMissingVerdicts()
         }
@@ -190,14 +195,14 @@ struct ThreadView: View {
         }
     }
 
-    /// Takes the thread out of the list and returns to it, or raises `failed`.
+    /// Takes the thread out of the list and moves on, or raises `failed`.
     private func leave(onFailure failed: Binding<Bool>, _ edit: @escaping @MainActor () async throws -> Void) {
         triaging = true
         Task {
             defer { triaging = false }
             do {
                 try await edit()
-                dismiss()
+                onLeave()
             } catch {
                 failed.wrappedValue = true
             }

@@ -98,9 +98,57 @@ final class InboxTests: XCTestCase {
         archive.tap()
 
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        XCTAssertTrue(element(app, "thread-t-alias").holds(NSPredicate(format: "hittable == true"), within: 10),
+                      "Archive didn't show the thread below")
+        backToInbox(app)
         XCTAssertTrue(row.disappears(within: 10))
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
         screenshot(app, "archive-inbox")
+    }
+
+    /// A real gesture (decision 0133).
+    @MainActor
+    func testSwipingMovesBetweenThreads() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        let lunch = element(app, "thread-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+
+        lunch.swipeLeft()
+        let next = element(app, "thread-t-alias")
+        // A page off screen is still in the tree, so these check that it can be touched.
+        let onScreen = NSPredicate(format: "hittable == true")
+        XCTAssertTrue(next.holds(onScreen, within: 10), "A swipe left didn't show the thread below")
+        next.swipeRight()
+        XCTAssertTrue(lunch.holds(onScreen, within: 10), "A swipe right didn't go back to the thread above")
+
+        // After swiping, Archive still shows the very next thread, and doesn't skip past it.
+        app.buttons["thread-archive"].tap()
+        XCTAssertTrue(lunch.disappears(within: 10))
+        XCTAssertTrue(next.holds(onScreen, within: 10), "Archive didn't show the thread below")
+    }
+
+    /// The system's snooze sheet. The thread leaves the inbox under the pager, which must stay on it.
+    @MainActor
+    func testSnoozingTheOpenThreadKeepsItOnScreen() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-alias")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        let more = app.buttons["thread-more-actions"]
+        XCTAssertTrue(more.appears(within: 10))
+        more.tap()
+        app.buttons["thread-snooze"].tap()
+        app.buttons["snooze-one-hour"].tap()
+        let save = app.buttons["snooze-save"]
+        save.tap()
+        XCTAssertTrue(save.disappears(within: 10))
+        // Archive goes once the thread is out of the inbox.
+        XCTAssertTrue(app.buttons["thread-archive"].disappears(within: 10))
+        XCTAssertTrue(element(app, "thread-t-alias").holds(NSPredicate(format: "hittable == true"), within: 10),
+                      "The pager moved off the snoozed thread")
     }
 
     @MainActor
@@ -116,6 +164,7 @@ final class InboxTests: XCTestCase {
         trash.tap()
 
         XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        backToInbox(app)
         XCTAssertTrue(row.disappears(within: 10))
         XCTAssertTrue(element(app, "inbox-row-t-news").exists)
     }
@@ -130,6 +179,8 @@ final class InboxTests: XCTestCase {
         let archive = app.buttons["thread-archive"]
         XCTAssertTrue(archive.appears(within: 10))
         archive.tap()
+        XCTAssertTrue(element(app, "thread-t-lunch").disappears(within: 10))
+        backToInbox(app)
 
         let retry = app.buttons["Retry Mailbox Edits"]
         XCTAssertTrue(retry.appears(within: 10))
@@ -1063,5 +1114,12 @@ final class InboxTests: XCTestCase {
         screenshot(app, "gmail-access-needed")
         grant.tap()
         XCTAssertTrue(element(app, "inbox-row-t-lunch").appears(within: 15), "The inbox didn't fill")
+    }
+
+    /// Archive and Trash move on to the next thread, so the inbox is a tap away, unless that was the last one.
+    @MainActor
+    private func backToInbox(_ app: XCUIApplication) {
+        let back = app.buttons["BackButton"]
+        if back.exists { back.tap() }
     }
 }

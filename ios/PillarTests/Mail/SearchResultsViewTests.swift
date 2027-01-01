@@ -112,6 +112,69 @@ struct SearchResultsViewTests {
         #expect(order == expected, "\(centres)")
     }
 
+    @Test func archiveAndTrashMoveOnToTheThreadBelowAndBackToTheInboxAfterTheLast() async throws {
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        let threads = screen.mail.threads
+        try #require(threads.count == 3)
+        try await screen.open(InboxView.ID.row(threads[0].id))
+        try await screen.until("the first thread shows") { screen.shows("thread-archive") }
+
+        for (action, next) in [("thread-archive", threads[1]), ("thread-trash", threads[2])] {
+            try await screen.press(action)
+            try await screen.until("\(next.subject) shows") {
+                screen.label(of: ThreadView.ID.subject) == next.subject && screen.shows("thread-archive")
+                    && screen.mail.threads.first?.id == next.id
+            }
+        }
+        try await screen.press("thread-archive")
+        try await screen.until("the inbox is back, empty") {
+            screen.mail.threads.isEmpty && !screen.shows(ThreadView.ID.subject)
+        }
+    }
+
+    @Test func theOpenThreadKeepsItsPlaceWhenItLeavesTheList() {
+        #expect(ThreadPagerView.pages(previous: ["a", "b", "c"], live: ["a", "c"], current: "b") == ["a", "b", "c"])
+        #expect(ThreadPagerView.pages(previous: ["a", "b"], live: ["new", "a", "b"], current: "b") == ["new", "a", "b"])
+        #expect(ThreadPagerView.pages(previous: [], live: [], current: "a") == ["a"])
+        // New mail arrives as the open thread leaves: the one that was below it stays next.
+        #expect(ThreadPagerView.pages(previous: ["a", "b", "c"], live: ["new", "a", "c"], current: "b")
+            == ["new", "a", "b", "c"])
+        #expect(ThreadPagerView.pages(previous: ["a", "b"], live: ["new", "a"], current: "b") == ["new", "a", "b"])
+    }
+
+    /// Decision 0188: a neighbour draws no mail, so it loads nothing from outside.
+    @Test func aNeighbourNotYetOnScreenDrawsNoMail() async throws {
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        try await screen.open(InboxView.ID.row("t-garden"))
+        try await screen.until("the thread shows") { screen.shows(ThreadView.ID.body("m-garden-1")) }
+        #expect(!screen.shows(ThreadView.ID.body("m-news-1")), "The thread above drew its mail")
+        #expect(!screen.shows(ThreadView.ID.body("m-lunch-1")), "The thread below drew its mail")
+        // The opened thread is the one on screen, not only in the tree.
+        try await screen.until("the opened thread is on screen") {
+            let x = screen.elements(ThreadView.ID.body("m-garden-1")).first?.accessibilityFrame.midX ?? -1
+            return (0...390).contains(x)
+        }
+    }
+
+    @Test func archiveMovesOnThroughSearchResults() async throws {
+        let screen = try await SearchScreen.open()
+        defer { screen.close() }
+        try await screen.search("Ada")
+        try await screen.until("both of Ada's threads are found") {
+            screen.mail.search.results.map(\.id) == ["t-garden", "t-lunch"] && screen.shows(SearchID.row("t-garden"))
+        }
+        try await screen.open(SearchID.row("t-garden"))
+        try await screen.until("the thread offers Archive") { screen.shows("thread-archive") }
+
+        try await screen.press("thread-archive")
+
+        try await screen.until("the next result shows, not the inbox's next thread") {
+            screen.label(of: ThreadView.ID.subject) == "Lunch on Friday"
+        }
+    }
+
     @Test func allMailFindsAndOpensArchivedMailOnlyGmailHolds() async throws {
         let screen = try await SearchScreen.open()
         defer { screen.close() }
