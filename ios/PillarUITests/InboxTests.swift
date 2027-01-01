@@ -153,6 +153,24 @@ final class InboxTests: XCTestCase {
 
     /// A real gesture (decision 0133).
     @MainActor
+    func testAShortSlowDragStaysOnTheFirstThread() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        let lunch = element(app, "thread-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+
+        let from = lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        let to = lunch.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+
+        XCTAssertFalse(lunch.disappears(within: 3), "A short drag left the thread")
+        XCTAssertTrue(lunch.isHittable)
+    }
+
+    /// A real gesture (decision 0133).
+    @MainActor
     func testSwipingRightOnTheFirstThreadGoesBack() {
         let app = start(auth: "signed-in", gmail: "fixture")
         let row = element(app, "inbox-row-t-lunch")

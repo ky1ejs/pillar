@@ -11,6 +11,8 @@ struct FirstPageSwipesBack: UIViewRepresentable {
 
     func updateUIView(_ view: Finder, context: Context) { view.goBack = goBack }
 
+    static func dismantleUIView(_ view: Finder, coordinator: ()) { view.detach() }
+
     final class Finder: UIView, UIGestureRecognizerDelegate {
         var goBack: () -> Void = {}
         private weak var pager: UIScrollView?
@@ -24,6 +26,12 @@ struct FirstPageSwipesBack: UIViewRepresentable {
             back.delegate = self
             found.addGestureRecognizer(back)
             found.panGestureRecognizer.require(toFail: back)
+        }
+
+        /// Without its delegate the pan would take every drag from the pager, so it goes when this view does.
+        func detach() {
+            pager?.removeGestureRecognizer(back)
+            pager = nil
         }
 
         @objc private func drag() {
