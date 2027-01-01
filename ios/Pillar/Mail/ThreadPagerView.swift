@@ -63,6 +63,7 @@ struct ThreadPagerView: View {
                 }
             }
             .scrollTargetLayout()
+            .background(FirstPageSwipesBack { dismiss() })
         }
         .scrollTargetBehavior(.paging)
         .scrollPosition($position)

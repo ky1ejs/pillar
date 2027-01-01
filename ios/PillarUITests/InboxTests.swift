@@ -151,6 +151,22 @@ final class InboxTests: XCTestCase {
                       "The pager moved off the snoozed thread")
     }
 
+    /// A real gesture (decision 0133).
+    @MainActor
+    func testSwipingRightOnTheFirstThreadGoesBack() {
+        let app = start(auth: "signed-in", gmail: "fixture")
+        let row = element(app, "inbox-row-t-lunch")
+        XCTAssertTrue(row.appears(within: 15))
+        row.tap()
+        let lunch = element(app, "thread-t-lunch")
+        XCTAssertTrue(lunch.appears(within: 10))
+
+        lunch.swipeRight()
+
+        XCTAssertTrue(lunch.disappears(within: 10), "A swipe right didn't leave the first thread")
+        XCTAssertTrue(row.holds(NSPredicate(format: "hittable == true"), within: 10))
+    }
+
     @MainActor
     func testTrashFromThreadDetail() {
         let app = start(auth: "signed-in", gmail: "fixture")
