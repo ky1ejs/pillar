@@ -28,7 +28,10 @@ struct PillarMacApp: App {
                 .onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
         }
         .defaultSize(width: 1100, height: 720)
-        .commands { CommandGroup(before: .singleWindowList) { Button("Main Window") { openWindow(id: "main") } } }
+        .commands {
+            CommandGroup(before: .singleWindowList) { Button("Main Window") { openWindow(id: "main") } }
+            MessageCommands()
+        }
         Settings {
             SettingsView(session: session, mail: mail)
         }

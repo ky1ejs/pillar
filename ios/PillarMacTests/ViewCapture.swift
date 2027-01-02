@@ -8,28 +8,30 @@ import Testing
 ///
 /// The image is always sRGB with two pixels to a point, whatever display the Mac has, so captures can be compared.
 ///
-/// `inFront` draws it as in the window in front. `prepare` gets the view laid out, before it is drawn.
+/// `inFront` draws it as in the window in front, and `titleBar` with its title bar and toolbar. `prepare` gets the view laid out, before it is drawn.
 ///
 /// Put only fixture mail in a view given to this: captures go in pull requests, and the repo is public.
 @MainActor
 @discardableResult
 func capture(
     _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name = .aqua, inFront: Bool = false,
-    prepare: (NSView) throws -> Void = { _ in }
+    titleBar: Bool = false, prepare: (NSView) throws -> Void = { _ in }
 ) throws -> NSBitmapImageRep {
-    let image = try draw(view, size: size, appearance: appearance, inFront: inFront, prepare: prepare)
+    let image = try draw(view, size: size, appearance: appearance, inFront: inFront, titleBar: titleBar, prepare: prepare)
     try keep(image, named: name)
     return image
 }
 
-/// `capture` for a view that works as it shows, such as a window that syncs: drawn once `isReady`.
+/// `capture` for a view that works as it shows, such as a window that syncs: drawn once `isReady` takes what is laid out.
 @MainActor
 func capture(
-    _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name, when isReady: () -> Bool
+    _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name, titleBar: Bool = false,
+    when isReady: (NSView) -> Bool
 ) async throws {
-    let window = makeWindow(view, size: size, appearance: appearance)
+    let window = makeWindow(view, size: size, appearance: appearance, inFront: titleBar, titleBar: titleBar)
     defer { window.close() }
-    try await eventually(isReady)
+    let content = try #require(window.contentView)
+    try await eventually { isReady(content) }
     try keep(image(of: window), named: name)
 }
 
@@ -50,9 +52,10 @@ func keep(_ image: NSBitmapImageRep, named name: String) throws {
 @MainActor
 func draw(
     _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2,
-    inFront: Bool = false, prepare: (NSView) throws -> Void = { _ in }
+    inFront: Bool = false, titleBar: Bool = false, prepare: (NSView) throws -> Void = { _ in }
 ) throws -> NSBitmapImageRep {
-    let window = makeWindow(view, size: size, appearance: appearance, windowSpace: windowSpace, scale: scale, inFront: inFront)
+    let window = makeWindow(
+        view, size: size, appearance: appearance, windowSpace: windowSpace, scale: scale, inFront: inFront, titleBar: titleBar)
     defer { window.close() }
     return try image(of: window, prepare: prepare)
 }
@@ -60,16 +63,23 @@ func draw(
 @MainActor
 private func makeWindow(
     _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2,
-    inFront: Bool = false
+    inFront: Bool = false, titleBar: Bool = false
 ) -> CaptureWindow {
     let host = NSHostingView(rootView: view)
     host.frame = CGRect(origin: .zero, size: size)
-    let window = CaptureWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    let window = CaptureWindow(
+        contentRect: host.frame, styleMask: titleBar ? [.titled, .closable, .miniaturizable, .resizable] : [.borderless], backing: .buffered, defer: false)
     window.scale = scale
     window.inFront = inFront
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: appearance)
     if let windowSpace { window.colorSpace = windowSpace }
+    if titleBar {
+        // A window takes its toolbar from the view that is its content.
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return window
+    }
     let background = WindowBackground(frame: host.frame)
     background.addSubview(host)
     window.contentView = background
@@ -79,8 +89,11 @@ private func makeWindow(
 
 @MainActor
 private func image(of window: CaptureWindow, prepare: (NSView) throws -> Void = { _ in }) throws -> NSBitmapImageRep {
-    let background = try #require(window.contentView)
-    let host = try #require(background.subviews.first)
+    let content = try #require(window.contentView)
+    let hasTitleBar = window.styleMask.contains(.titled)
+    let host = try hasTitleBar ? content : #require(content.subviews.first)
+    // The view around the content draws the title bar.
+    let background = try hasTitleBar ? #require(content.superview) : content
     let (size, scale) = (background.bounds.size, window.scale)
     settleLists(in: host)
     try prepare(host)
