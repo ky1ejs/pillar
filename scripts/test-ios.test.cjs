@@ -97,7 +97,7 @@ case "$*" in
   *--show-sdk-version*) echo 27.1 ;;
   "simctl list devices available -j") echo '{"devices":{}}' ;;
   "simctl --set testing list devices -j") cat "${cloneList}" ;;
-  "simctl list runtimes available -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","identifier":"dt.iPhone"}]}]}' ;;
+  "simctl list runtimes -j") echo '{"runtimes":[{"platform":"iOS","isAvailable":true,"version":"27.1","name":"iOS 27.1","identifier":"rt.iOS-27-1","supportedDeviceTypes":[{"productFamily":"iPhone","name":"iPhone 18 Pro","identifier":"dt.iPhone-18-Pro"}]}]}' ;;
   "simctl create"*) echo FAKE-UDID ;;
   "xcresulttool get test-results tests"*) cat "${results}" ;;
   "xcresulttool get test-results summary"*) cat "${summaryFile}" ;;

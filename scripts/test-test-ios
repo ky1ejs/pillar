@@ -9,7 +9,9 @@
 # reads testflight.yml for the job that runs --ui-and-launch before the upload. Every run here has the UI tests on two
 # clones of the simulator: that run has the most processes to stop. It checks that each UI and unit test's line comes
 # while xcodebuild runs, that a unit test past its allowance stops the unit tests and fails the run naming it, and that
-# the run's own time limit stops everything with exit 124 after saying where it was (PILLAR-339).
+# the run's own time limit stops everything with exit 124 after saying where it was (PILLAR-339). It checks how the
+# simulator is chosen, from stand-in lists of runtimes: an iPhone 18 Pro on the newest available runtime that supports
+# it, or a stop naming what is missing, with every runtime logged (decision 0175).
 # scripts/test-ios.test.cjs checks the arguments of both that run and the one on a single simulator.
 # When CI cancels a job, a test-ios that left xcodebuild running held the runner and the CI concurrency group
 # for minutes. It can't check that the real xcodebuild stops on SIGTERM as the stand-in does.
@@ -91,19 +93,25 @@ unset GITHUB_ACTIONS
 # them and looks for clones to delete as it ends, beside sampling the host while they run, as every run does.
 export PILLAR_UI_TEST_WORKERS=2
 
-# No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime, so test-ios makes a simulator and must delete it.
+# No simulator named "Pillar Tests" yet, and one iOS 27.0 runtime that supports the iPhone 18 Pro, so test-ios makes a
+# simulator and must delete it. $FAKE_RUNTIMES, if set, is a file with simctl's list of runtimes to print instead, and
+# $FAKE_SDK the simulator SDK's version (27.0 by default), for the checks of how the simulator is chosen.
 cat >"$fake/xcrun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  "--sdk iphonesimulator --show-sdk-version") echo 27.0 ;;
+  "--sdk iphonesimulator --show-sdk-version") echo "${FAKE_SDK:-27.0}" ;;
   "simctl list devices available -j") echo '{"devices": {}}' ;;
-  "simctl list runtimes available -j")
-    echo '{"runtimes": [{"platform": "iOS", "isAvailable": true, "version": "27.0",
+  "simctl list runtimes -j")
+    if [ -n "${FAKE_RUNTIMES:-}" ]; then cat "$FAKE_RUNTIMES"; exit 0; fi
+    echo '{"runtimes": [{"platform": "iOS", "isAvailable": true, "version": "27.0", "name": "iOS 27.0",
       "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
-      "supportedDeviceTypes": [{"productFamily": "iPhone", "identifier": "iPhone-Example"}]}]}' ;;
+      "supportedDeviceTypes": [{"productFamily": "iPhone", "name": "iPhone 18 Pro",
+        "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"}]}]}' ;;
   # The one mode whose app test-ios finds by its simulator's path gets a UDID of its own, so a run in another checkout
-  # on this host, which pgrep sees too, can't sample or kill this run's app.
+  # on this host, which pgrep sees too, can't sample or kill this run's app. Each call is recorded whole, so a check
+  # can read the device type and runtime it was given.
   "simctl create"*)
+    echo "$*" >>"$CALLS"
     if [ "$(cat "$FAKE/mode")" = unit-stubborn ]; then echo "SIM-UDID-${FAKE//\//-}" | tee "$FAKE/udid"; else echo SIM-UDID; fi ;;
   "simctl delete"*) echo "$*" >>"$CALLS" ;;
   "simctl terminate"*) echo "$*" >>"$CALLS" ;;
@@ -712,6 +720,130 @@ for signal in TERM INT; do
   grep -qxF 'simctl delete SIM-UDID' "$CALLS" || fail "SIG$signal during the UI tests left the simulator"
   pass "SIG$signal during the UI tests stops them, the host sampler and the background Release build, with its child, and deletes the simulator"
 done
+
+# --- how the simulator is chosen: the device first, then the runtime (decision 0175) ------------------------------
+
+# runtime_json <version> <true or false: available> <device name>...: one iOS runtime as simctl lists it, with the
+# iPhones it supports in the order given.
+runtime_json() {
+  local version=$1 available=$2
+  shift 2
+  jq -cn --arg v "$version" --argjson a "$available" '{platform: "iOS", isAvailable: $a, version: $v, name: "iOS \($v)",
+      buildversion: "B\($v)", identifier: "com.apple.CoreSimulator.SimRuntime.iOS-\($v | gsub("[.]"; "-"))",
+      supportedDeviceTypes: [$ARGS.positional[] | {productFamily: "iPhone", name: .,
+        identifier: "com.apple.CoreSimulator.SimDeviceType.\(gsub(" "; "-"))"}]}
+    + (if $a then {} else {availabilityError: "runtime bundle not found"} end)' --args "$@"
+}
+# runtimes <name> <runtime JSON>...: writes simctl's list of those runtimes to a file and points the stand-in at it.
+runtimes() {
+  local name=$1
+  shift
+  printf '{"runtimes": [%s]}\n' "$(IFS=,; echo "$*")" >"$tmp/runtimes-$name.json"
+  export FAKE_RUNTIMES="$tmp/runtimes-$name.json"
+}
+# chose <what> <runtime version>: the run made its simulator an iPhone 18 Pro on that runtime, and said so.
+chose() {
+  local id="com.apple.CoreSimulator.SimRuntime.iOS-${2//./-}"
+  grep -qxF "simctl create Pillar Tests com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro $id" "$CALLS" \
+    || fail "$1: the simulator wasn't an iPhone 18 Pro on iOS $2: $(grep '^simctl create' "$CALLS" || echo "none made")"
+  grep -qF "creating simulator \"Pillar Tests\" (iPhone 18 Pro, com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro, $id)" "$tmp/out" \
+    || fail "$1: the run didn't say which simulator it made: $(cat "$tmp/out")"
+}
+export FAKE_SDK=27.1
+
+# The newest runtime supports only another device, and an older one supports the iPhone 18 Pro, listed first among
+# its iPhones (so not the last iPhone, which the script once took): the older runtime, as an iPhone 18 Pro.
+runtimes older "$(runtime_json 27.1 true "iPhone Duo")" "$(runtime_json 27.0 true "iPhone 18 Pro" "iPhone 17e")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with an older runtime that supports the iPhone 18 Pro exited $status: $(cat "$tmp/out")"
+chose "a newest runtime that supports only the iPhone Duo" 27.0
+grep -qxF 'test-ios: runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): available; supports the iPhone 18 Pro: no; iPhones: iPhone Duo' "$tmp/out" \
+  || fail "the run didn't log the runtime that lacks the iPhone 18 Pro: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+grep -qxF 'test-ios: runtime found: iOS 27.0 (build B27.0, com.apple.CoreSimulator.SimRuntime.iOS-27-0): available; supports the iPhone 18 Pro: yes; iPhones: iPhone 18 Pro, iPhone 17e' "$tmp/out" \
+  || fail "the run didn't log the runtime that supports the iPhone 18 Pro: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+pass "with the newest runtime supporting only another iPhone, the simulator is an iPhone 18 Pro on the older runtime that supports it, and each runtime is logged"
+
+# Only a runtime that doesn't support the iPhone 18 Pro: the run stops before any build, names the device and what is
+# missing, and makes no simulator of another device.
+runtimes none "$(runtime_json 27.1 true "iPhone Duo")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 1 ] || fail "a run with no runtime that supports the iPhone 18 Pro exited $status, not 1: $(cat "$tmp/out")"
+grep -qF "test-ios: error: no available iOS simulator runtime from iOS 18.0 (the deployment target) to 27.1 (the simulator SDK) supports the iPhone 18 Pro. Missing: an iOS runtime in that range with the iPhone 18 Pro in its supported device types" "$tmp/out" \
+  || fail "a run with no runtime for the iPhone 18 Pro didn't name what is missing: $(cat "$tmp/out")"
+grep -qF 'runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): available; supports the iPhone 18 Pro: no; iPhones: iPhone Duo' "$tmp/out" \
+  || fail "a run that stopped didn't log the runtime it found: $(cat "$tmp/out")"
+grep -q '^simctl create' "$CALLS" && fail "a run with no runtime for the iPhone 18 Pro made a simulator: $(cat "$CALLS")"
+grep -q '^xcodebuild' "$CALLS" && fail "a run with no runtime for the iPhone 18 Pro still built: $(cat "$CALLS")"
+pass "with no runtime that supports the iPhone 18 Pro, the run stops naming what is missing, and makes no simulator"
+
+# Several runtimes support it, listed out of order, with one above the SDK and one below the deployment target: the
+# newest in the range.
+runtimes several "$(runtime_json 27.0 true "iPhone 18 Pro")" "$(runtime_json 27.2 true "iPhone 18 Pro")" \
+  "$(runtime_json 27.1 true "iPhone 17" "iPhone 18 Pro")" "$(runtime_json 26.4 true "iPhone 18 Pro")" "$(runtime_json 17.5 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with several runtimes that support the iPhone 18 Pro exited $status: $(cat "$tmp/out")"
+chose "several runtimes that support the iPhone 18 Pro" 27.1
+grep -qF 'runtime found: iOS 27.2 (build B27.2, com.apple.CoreSimulator.SimRuntime.iOS-27-2): available, outside iOS 18.0 to 27.1; supports the iPhone 18 Pro: yes' "$tmp/out" \
+  || fail "the run didn't log a runtime above the SDK as outside the range: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+[ "$(grep -c 'runtime found: ' "$tmp/out")" = 5 ] || fail "the run didn't log each of the 5 runtimes once: $(grep 'runtime found' "$tmp/out")"
+pass "with several runtimes that support the iPhone 18 Pro, the simulator is on the newest from the deployment target to the SDK"
+
+# The newest runtime that supports it is unavailable: the next one that is available.
+runtimes unavailable "$(runtime_json 27.1 false "iPhone 18 Pro")" "$(runtime_json 27.0 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with an unavailable newest runtime exited $status: $(cat "$tmp/out")"
+chose "a newest runtime marked unavailable" 27.0
+grep -qF 'runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): unavailable (runtime bundle not found); supports the iPhone 18 Pro: yes' "$tmp/out" \
+  || fail "the run didn't log the unavailable runtime as unavailable: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+pass "a runtime marked unavailable is never chosen, and is logged as unavailable"
+
+# The device is matched by its whole name: a newer runtime that lists only the iPhone 18 Pro Max doesn't support the
+# iPhone 18 Pro, so a match by part of the name (contains, startswith) fails here.
+runtimes promax "$(runtime_json 27.1 true "iPhone 18 Pro Max")" "$(runtime_json 27.0 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with a newer runtime that lists only the iPhone 18 Pro Max exited $status: $(cat "$tmp/out")"
+chose "a newer runtime that lists only the iPhone 18 Pro Max" 27.0
+grep -qxF 'test-ios: runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): available; supports the iPhone 18 Pro: no; iPhones: iPhone 18 Pro Max' "$tmp/out" \
+  || fail "the run logged the iPhone 18 Pro Max's runtime as supporting the iPhone 18 Pro: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+pass "the iPhone 18 Pro is matched by its whole name, so a runtime with only the iPhone 18 Pro Max is not chosen"
+
+# Versions are compared as numbers: with an SDK of 27.10, iOS 27.10 is newer than iOS 27.9, though "27.10" sorts
+# before "27.9" as text.
+export FAKE_SDK=27.10
+runtimes tens "$(runtime_json 27.10 true "iPhone 18 Pro")" "$(runtime_json 27.9 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with iOS 27.10 and 27.9 exited $status: $(cat "$tmp/out")"
+chose "iOS 27.10 against 27.9" 27.10
+pass "runtime versions are compared as numbers: 27.10 is chosen over 27.9"
+export FAKE_SDK=27.1
+
+# A runtime with no version, as simctl can list a broken one: logged as such and never chosen, and the run goes on.
+runtimes noversion "$(runtime_json 27.1 false "iPhone 18 Pro" | jq -c 'del(.version)')" "$(runtime_json 27.0 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with a runtime that lists no version exited $status: $(cat "$tmp/out")"
+chose "a runtime with no version" 27.0
+grep -qxF 'test-ios: runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): unavailable (runtime bundle not found), no version listed; supports the iPhone 18 Pro: yes; iPhones: iPhone 18 Pro' "$tmp/out" \
+  || fail "the run didn't log the runtime with no version: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+pass "a runtime with no version is logged as such and never chosen, and doesn't stop the run"
+
+# The same, but the runtime with no version is available, so the selection itself reads it: without its own version
+# check, jq stops on the missing version (exit 5) and the run with it.
+runtimes noversionavailable "$(runtime_json 27.1 true "iPhone 18 Pro" | jq -c 'del(.version)')" "$(runtime_json 27.0 true "iPhone 18 Pro")"
+TEST_IOS_MODE=--no-ui start pass
+status=0 && wait "$pid" || status=$?
+[ "$status" = 0 ] || fail "a run with an available runtime that lists no version exited $status: $(cat "$tmp/out")"
+chose "an available runtime with no version" 27.0
+grep -qxF 'test-ios: runtime found: iOS 27.1 (build B27.1, com.apple.CoreSimulator.SimRuntime.iOS-27-1): available, no version listed; supports the iPhone 18 Pro: yes; iPhones: iPhone 18 Pro' "$tmp/out" \
+  || fail "the run didn't log the available runtime with no version: $(grep 'runtime found' "$tmp/out" || cat "$tmp/out")"
+pass "an available runtime with no version is never chosen, and doesn't stop the run"
+unset FAKE_RUNTIMES FAKE_SDK
 
 # --- the modes: --no-ui, --ui-only and --ui-and-launch --------------------------------------------------------------
 

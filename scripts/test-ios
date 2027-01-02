@@ -33,10 +33,12 @@
 #                          has this name, on an iOS version from the app's deployment target to the selected
 #                          Xcode's simulator SDK, the script uses it and leaves it alone, but for granting the app
 #                          paste permission (see the boot below). If the only ones with
-#                          the name run some other iOS version, it stops. Otherwise it creates one with that name
-#                          on the iOS runtime that matches the SDK (or the newest one between the deployment
-#                          target and the SDK), as the newest iPhone that runtime supports, and deletes it when
-#                          the run ends.
+#                          the name run some other iOS version, it stops. Otherwise it creates one with that name,
+#                          always an iPhone 18 Pro (SIM_DEVICE), on the newest available iOS runtime between the
+#                          deployment target and the SDK whose supported device types include it, and deletes it
+#                          when the run ends. If no such runtime is installed it stops, naming what is missing; it
+#                          never takes another device (decision 0175). Every run first logs each iOS runtime
+#                          installed, with whether it supports the iPhone 18 Pro and the iPhones it does support.
 #                          On the mac studio, agents set it to a name ending in " @<session ID>", as that Mac's
 #                          guidance requires, for example "Pillar Tests @any/X".
 #   PILLAR_FETCH_XCODEGEN  Set to 1 to use the pinned XcodeGen release even if xcodegen is on PATH.
@@ -133,6 +135,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IOS="$ROOT/ios"
 BUILD="$IOS/build"
 SIM_NAME=${PILLAR_TEST_SIMULATOR:-Pillar Tests}
+# The device a simulator this script makes always is, by its exact name in simctl's device types (decision 0175).
+SIM_DEVICE="iPhone 18 Pro"
 
 RESOLVED="$IOS/Package.resolved"
 # Where Xcode reads a generated project's pins from.
@@ -643,41 +647,62 @@ SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
 MIN_VERSION=$(awk -F'"' '/^[[:space:]]+IPHONEOS_DEPLOYMENT_TARGET:/ { print $2; exit }' "$IOS/project.yml")
 [ -n "$MIN_VERSION" ] || die "couldn't read IPHONEOS_DEPLOYMENT_TARGET from ios/project.yml."
 
+# Every iOS runtime installed, available or not, one line each, in every run: whether it is available, whether it is in
+# the range from the deployment target to the SDK, whether it supports SIM_DEVICE, and the iPhones it supports. So a CI
+# log shows what its image holds (PILLAR-391), and why a run stopped when no runtime fits. A runtime with no version
+# (simctl can list a broken one so) is logged as such and never chosen, rather than stopping the run.
+RUNTIMES=$(xcrun simctl list runtimes -j)
+echo "$RUNTIMES" | jq -r --arg device "$SIM_DEVICE" --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
+  def ver: split(".") | map(tonumber) | .[0:2];
+  .runtimes[] | select(.platform == "iOS")
+  | "runtime found: \(.name // .identifier) (build \(.buildversion // "?"), \(.identifier)): "
+    + (if .isAvailable == true then "available" else "unavailable" + (if .availabilityError then " (\(.availabilityError))" else "" end) end)
+    + (if (.version | type) != "string" then ", no version listed"
+       elif (.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver) then ""
+       else ", outside iOS \($min) to \($sdk)" end)
+    + "; supports the \($device): " + (if any(.supportedDeviceTypes[]?; .name == $device) then "yes" else "no" end)
+    + "; iPhones: " + ([.supportedDeviceTypes[]? | select(.productFamily == "iPhone") | .name] | if length == 0 then "none" else join(", ") end)' \
+  | while IFS= read -r line; do log "$line"; done
+[ -n "$(echo "$RUNTIMES" | jq -r '.runtimes[] | select(.platform == "iOS") | .identifier')" ] || log "runtime found: no iOS runtime is installed"
+
 # A simulator with the name, on an iOS runtime from the deployment target up to the SDK's version.
 EXISTING=$(xcrun simctl list devices available -j \
   | jq -r --arg name "$SIM_NAME" '[.devices | to_entries[] | select(.key | contains(".iOS-")) | .key as $rt
-      | .value[] | select(.name == $name) | "\(.udid) \($rt)"] | .[]')
-while read -r udid runtime_id; do
+      | .value[] | select(.name == $name) | "\(.udid) \($rt) \(.deviceTypeIdentifier // "?")"] | .[]')
+while read -r udid runtime_id device_type; do
   [ -n "$udid" ] || continue
   # Runtime identifiers end in iOS-<major>-<minor>.
   version=$(echo "${runtime_id##*.iOS-}" | tr '-' '.')
   if jq -en --arg v "$version" --arg min "$MIN_VERSION" --arg sdk "$SDK_VERSION" '
       def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
       ($v | ver) >= ($min | ver) and ($v | ver) <= ($sdk | ver)' >/dev/null; then
-    SIM_UDID=$udid
+    SIM_UDID=$udid EXISTING_TYPE=$device_type
     break
   fi
   log "skipping simulator \"$SIM_NAME\" ($udid): iOS $version is outside $MIN_VERSION to $SDK_VERSION"
 done <<<"$EXISTING"
 
 if [ -n "$SIM_UDID" ]; then
-  log "using the existing simulator \"$SIM_NAME\" ($SIM_UDID)"
+  # A simulator of the name is used as it is, whatever its device: naming one is how a session picks its own.
+  log "using the existing simulator \"$SIM_NAME\" ($SIM_UDID, $EXISTING_TYPE, $runtime_id)"
 elif [ -n "$EXISTING" ]; then
   die "the simulator named \"$SIM_NAME\" runs an iOS version outside $MIN_VERSION (the deployment target) to $SDK_VERSION (the SDK). Delete it or set PILLAR_TEST_SIMULATOR to another name."
 else
-  RUNTIMES=$(xcrun simctl list runtimes available -j)
-  # The runtime for the SDK's version, or else the newest one between the deployment target and it.
-  RUNTIME=$(echo "$RUNTIMES" | jq -c --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
+  # The device first, then the runtime (decision 0175): the newest available iOS runtime, from the deployment target
+  # to the SDK, whose supported device types include SIM_DEVICE by its exact name. None means the run stops: it never
+  # takes another device. A runtime's list of device types is in no fixed order, so the device is found by name.
+  RUNTIME=$(echo "$RUNTIMES" | jq -c --arg device "$SIM_DEVICE" --arg sdk "$SDK_VERSION" --arg min "$MIN_VERSION" '
     def ver: split(".") | map(tonumber) | .[0:2]; # major.minor: a 27.1.1 runtime fits the 27.1 SDK
-    [.runtimes[] | select(.platform == "iOS" and .isAvailable)
-      | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))]
-    | sort_by(.version | ver) | last // empty')
-  [ -n "$RUNTIME" ] || die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK). Install one in Xcode's Components settings."
+    [.runtimes[] | select(.platform == "iOS" and .isAvailable == true and (.version | type) == "string")
+      | select((.version | ver) <= ($sdk | ver) and (.version | ver) >= ($min | ver))
+      | select(any(.supportedDeviceTypes[]?; .name == $device))]
+    | sort_by(.version | split(".") | map(tonumber)) | last // empty')
+  if [ -z "$RUNTIME" ]; then
+    die "no available iOS simulator runtime from iOS $MIN_VERSION (the deployment target) to $SDK_VERSION (the simulator SDK) supports the $SIM_DEVICE. Missing: an iOS runtime in that range with the $SIM_DEVICE in its supported device types (the runtimes found are listed above). Install one in Xcode's Components settings, or in the CI runner's image. The run doesn't switch to another device (decision 0175)."
+  fi
   RUNTIME_ID=$(echo "$RUNTIME" | jq -r .identifier)
-  # The runtime lists the device types it supports, oldest first; take the newest iPhone.
-  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r '[.supportedDeviceTypes[] | select(.productFamily == "iPhone")] | last | .identifier // empty')
-  [ -n "$DEVICE_TYPE" ] || die "runtime $RUNTIME_ID supports no iPhone device type."
-  log "creating simulator \"$SIM_NAME\" ($DEVICE_TYPE, $RUNTIME_ID)"
+  DEVICE_TYPE=$(echo "$RUNTIME" | jq -r --arg device "$SIM_DEVICE" '[.supportedDeviceTypes[] | select(.name == $device)][0].identifier')
+  log "creating simulator \"$SIM_NAME\" ($SIM_DEVICE, $DEVICE_TYPE, $RUNTIME_ID)"
   SIM_UDID=$(xcrun simctl create "$SIM_NAME" "$DEVICE_TYPE" "$RUNTIME_ID")
   CREATED_SIM=$SIM_UDID
 fi

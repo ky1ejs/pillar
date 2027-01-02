@@ -157,8 +157,8 @@ extension ReportTests {
             let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
             XCTAssertTrue(element.exists, "No \(id) on screen")
             // Within the sheet's margins, as much of it as is: an image's preview reads as wide as its filled
-            // thumbnail, which the preview clips (PILLAR-212 has it). The sheet's, not the screen's: on CI's iPhone
-            // Duo the sheet is narrower than the screen.
+            // thumbnail, which the preview clips (PILLAR-212 has it). The sheet's, not the screen's: on some devices,
+            // such as the iPhone Duo, the sheet is narrower than the screen.
             let frame = element.frame.intersection(sheet)
             XCTAssertFalse(frame.isEmpty, "\(id) isn't on screen: \(element.frame)")
             return (id, frame)
