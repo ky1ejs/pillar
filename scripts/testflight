@@ -221,22 +221,103 @@ run() {
   return "$status"
 }
 
-# Sends a signal to a process and everything under it, the deepest first.
-signal_tree() {
-  local child
-  for child in $(pgrep -P "$2" 2>/dev/null); do signal_tree "$1" "$child"; done
-  kill "-$1" "$2" 2>/dev/null || true
+# What run started, found before the first signal: one line each, "PID START", with START as ps prints it. A process
+# whose parent has ended is adopted by process 1, and pgrep -P no longer finds it from the one that started it, so the
+# tree is read while its parents are still there, and again while it runs. A process ID is used again, so a signal goes
+# only to a PID whose start time is still the one collected: other sessions share this Mac as the same user, and
+# nothing here signals by name or by pattern. TERMED has the PIDs already sent TERM.
+TREE=""
+TERMED=""
+
+# Prints a process's start time, and nothing once it has ended or only waits to be collected (a zombie).
+proc_start() {
+  local started state
+  # Two calls: macOS's ps prints only the last of two columns named in one.
+  started=$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null) || return 0
+  state=$(ps -o stat= -p "$1" 2>/dev/null) || return 0
+  read -r started <<<"$started"
+  read -r state <<<"$state"
+  case "$started" in "") return 0 ;; esac
+  case "$state" in Z*) return 0 ;; esac
+  printf '%s\n' "$started"
 }
 
-# Stops what run started, by force if it is still there after 5 s.
+# Adds a process and everything under it that TREE hasn't got yet.
+tree_add() {
+  local child start
+  case $'\n'"$TREE" in
+    *$'\n'"$1 "*) ;;
+    *)
+      start=$(proc_start "$1")
+      [ -n "$start" ] || return 0
+      TREE="$TREE$1 $start"$'\n'
+      ;;
+  esac
+  for child in $(pgrep -P "$1" 2>/dev/null); do tree_add "$child"; done
+}
+
+# Looks again for children of what is still running.
+tree_rescan() {
+  local pid start
+  while read -r pid start; do
+    if [ -n "$pid" ] && [ "$(proc_start "$pid")" = "$start" ]; then tree_add "$pid"; fi
+  done <<<"$TREE"
+}
+
+# Succeeds while any process collected is still the one that was.
+tree_alive() {
+  local pid start
+  while read -r pid start; do
+    if [ -n "$pid" ] && [ "$(proc_start "$pid")" = "$start" ]; then return 0; fi
+  done <<<"$TREE"
+  return 1
+}
+
+# tree_signal SIG: sends SIG to each process collected that is still the one that was, the deepest first. TERM goes to
+# each process once.
+tree_signal() {
+  local pid start line reversed=""
+  while read -r line; do
+    if [ -n "$line" ]; then reversed="$line"$'\n'"$reversed"; fi
+  done <<<"$TREE"
+  while read -r pid start; do
+    [ -n "$pid" ] || continue
+    if [ "$1" = TERM ]; then
+      case " $TERMED " in *" $pid "*) continue ;; esac
+      TERMED="$TERMED $pid"
+    fi
+    if [ "$(proc_start "$pid")" = "$start" ]; then kill "-$1" "$pid" 2>/dev/null || true; fi
+  done <<<"$reversed"
+}
+
+# Stops what run started and everything under it: TERM to all of it, at least 5 s for it to end while it is searched
+# for new children, then KILL to what is still there. It returns once none is left, or says which is. The time is read
+# from the clock, not counted in loops: each look at the tree takes a while on a busy Mac. SECONDS counts whole seconds,
+# so a limit of 6 ends between 5 and 6 s after it started.
 stop_child() {
   [ -n "$CHILD" ] || CHILD=$(jobs -pr | head -1)
   [ -n "$CHILD" ] || return 0
-  signal_tree TERM "$CHILD"
-  local _
-  for _ in $(seq 50); do kill -0 "$CHILD" 2>/dev/null || break; sleep 0.1; done
-  ! kill -0 "$CHILD" 2>/dev/null || signal_tree KILL "$CHILD"
-  wait "$CHILD" 2>/dev/null || true
+  TREE=""
+  TERMED=""
+  tree_add "$CHILD"
+  tree_signal TERM
+  local began=$SECONDS
+  while tree_alive && [ $((SECONDS - began)) -lt 6 ]; do
+    sleep 0.1
+    tree_rescan
+    tree_signal TERM
+  done
+  if tree_alive; then
+    tree_rescan
+    tree_signal KILL
+    began=$SECONDS
+    while tree_alive && [ $((SECONDS - began)) -lt 3 ]; do sleep 0.1; done
+  fi
+  if tree_alive; then
+    log "a process the upload started is still running after KILL: $(tr '\n' ' ' <<<"$TREE")"
+  else
+    wait "$CHILD" 2>/dev/null || true
+  fi
   CHILD=""
 }
 
@@ -511,7 +592,7 @@ cmd_upload() {
     die "ios/Config/Pillar.local.xcconfig doesn't exist, so the build would ship with sign-in off. Run scripts/testflight config first."
   check_upload_settings
   if [ "$PLATFORM" = mac ]; then
-    need_tools xcrun codesign pkgutil jq perl pgrep iconutil sips assetutil
+    need_tools xcrun codesign pkgutil jq perl pgrep ps iconutil sips assetutil
     lock_mac
     trap 'exit 129' HUP
     trap 'exit 130' INT
