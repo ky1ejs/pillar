@@ -13,8 +13,8 @@ import UniformTypeIdentifiers
 /// and previews of the attachments under it. A bar at the sheet's bottom, directly above the keyboard while the
 /// message is written (PILLAR-210), attaches files from the system file importer and photos from the system photo
 /// picker, which runs outside the app and needs no photo library permission. Its logic is in `ComposeModel`. The
-/// sheet covers the mail under it, and the mail written in it is mail too: each field is black in a bug report's
-/// screenshot (`redactedMail()`).
+/// mail written in it is mail too: each field is black in a bug report's screenshot (`redactedMail()`). So is the mail
+/// that shows around the sheet, which `onSheetCovering` paints where the sheet is presented.
 struct ComposeView: View {
     @Bindable var model: ComposeModel
     /// Closes the sheet. The draft is already kept, or deleted, by then, and the model closed (`close()`).

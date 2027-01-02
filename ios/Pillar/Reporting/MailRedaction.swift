@@ -6,7 +6,7 @@ import UIKit
 extension MailRedactor {
     /// The mark Bugger paints black in a bug report's screenshot. Bugger 2.1.0 paints every marked view that is in a
     /// window, without checking what covers it: `redactedMail()` and `mailIsCovered`, in `PillarUI`, hold the mark back
-    /// while a sheet covers the mail.
+    /// while a sheet is over the mail, and `onSheetCovering` paints what shows around the sheet.
     static let bugger = MailRedactor { AnyView(BuggerMark()) }
 }
 
@@ -105,47 +105,6 @@ extension View {
                     .redactedMail()
                     .ignoresSafeArea()
             }
-        }
-    }
-
-    /// Calls `onChange(true)` once the sheet this view is in has finished appearing, and `onChange(false)` as
-    /// soon as it starts to go. So the mail under it is marked again before any of it shows.
-    func onSheetCovering(_ onChange: @escaping @MainActor (Bool) -> Void) -> some View {
-        background(SheetAppearanceReader(onChange: onChange))
-    }
-}
-
-/// A view controller inside the sheet, which UIKit tells when the sheet has appeared and when it starts to go.
-private struct SheetAppearanceReader: UIViewControllerRepresentable {
-    let onChange: @MainActor (Bool) -> Void
-
-    func makeUIViewController(context: Context) -> Controller {
-        let controller = Controller()
-        controller.onChange = onChange
-        return controller
-    }
-
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.onChange = onChange
-    }
-
-    final class Controller: UIViewController {
-        var onChange: (@MainActor (Bool) -> Void)?
-
-        override func viewDidLoad() {
-            super.viewDidLoad()
-            view.isUserInteractionEnabled = false
-            view.backgroundColor = .clear
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            onChange?(true)
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            onChange?(false)
         }
     }
 }

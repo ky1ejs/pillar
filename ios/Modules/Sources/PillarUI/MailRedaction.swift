@@ -18,7 +18,8 @@ extension EnvironmentValues {
     /// in a window of its own, or one a UIKit controller hosts, doesn't, and needs its own `.environment`.
     @Entry public var mailRedactor: MailRedactor?
 
-    /// True while a sheet fully covers the mail views below it, such as Settings over the inbox.
+    /// True while a sheet is over the mail views below it, such as Settings over the inbox. What shows around the sheet
+    /// is the sheet's to paint (the iPhone app's `onSheetCovering`, decision 0194).
     @Entry public var mailIsCovered = false
 }
 
@@ -26,8 +27,9 @@ extension View {
     /// Black in a bug report's screenshot, through the installed `MailRedactor`, except while `mailIsCovered`.
     ///
     /// The screenshot paints every marked view that is in a window, without checking what covers it. A page sheet
-    /// leaves the inbox in the window under it, so the marks would black out the sheet instead. The app is
-    /// iPhone-only and portrait-only, where a page sheet covers the mail below it.
+    /// leaves the inbox in the window under it, so the marks would black out the sheet instead. A sheet hides only the
+    /// mail right behind it: with the marks off, the iPhone app's `onSheetCovering` paints what shows around the sheet
+    /// (decision 0194).
     ///
     /// The mark is as large as the view's layout. A view drawn past the safe area takes its mark before
     /// `ignoresSafeArea()`: put on after it, the mark ends at the safe area and the mail past it shows.

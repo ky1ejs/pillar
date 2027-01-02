@@ -24,7 +24,7 @@ struct ThreadView: View {
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
     /// Called once the thread is archived or trashed.
     var onLeave: () -> Void = {}
-    /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
+    /// True only while an attachment's preview is up over the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
     @State private var snoozePicker: SnoozePickerRequest?
