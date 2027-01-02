@@ -901,6 +901,8 @@ struct MailWebPageTests {
         let outer = "String(document.getElementById('outer').getBoundingClientRect().width)"
         try await page.load(OddMail.responsiveNewsletter)
         #expect(await eventually { !heights.all.isEmpty })
+        // A measurement still under way would report at the first new width below, and be taken for that width's own.
+        #expect(await page.settles(), "The page never settled")
         #expect(page.webView.pageZoom == 1, "Zoom \(page.webView.pageZoom)")
         #expect(try await page.evaluate(inset) == "25px")
         #expect(try await page.evaluate(outer) == "390")

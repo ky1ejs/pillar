@@ -12,6 +12,34 @@ import AppKit
 import UIKit
 #endif
 
+/// When a mail that has just been measured is shown: once the images at its top are drawn, or after a short wait
+/// (decision 0181). A mail's page is white until then, which flashes in a dark thread.
+enum MailOpening {
+    /// The longest a measured mail is held back for its images.
+    static let imageWait: Duration = .milliseconds(100)
+
+    /// The app's script, run in its own world as the body of an async function: returns once every image that starts
+    /// above `bottom`, in CSS pixels, can be drawn or has failed, or after `limit` milliseconds. An image the check
+    /// refused fails at once. One with no box, such as in a part the mail hides on a phone, isn't waited for.
+    static let imagesScript = """
+        const images = Array.from(Reflect.get(Document.prototype, 'images', document)).filter((image) =>
+          Element.prototype.checkVisibility.call(image)
+            && Element.prototype.getBoundingClientRect.call(image).top < bottom);
+        const decoded = images.map((image) => HTMLImageElement.prototype.decode.call(image).catch(() => {}));
+        await Promise.race([Promise.all(decoded), new Promise((done) => setTimeout(done, limit))]);
+        """
+
+    /// The same for the page itself: returns once it is laid out in a view `height` CSS pixels tall and has drawn a
+    /// frame there, or after `limit` milliseconds. The second frame starts only when the first has been drawn.
+    static let frameScript = """
+        const end = performance.now() + limit;
+        const frame = () => new Promise((done) => { requestAnimationFrame(done); setTimeout(done, limit); });
+        while (Math.abs(window.innerHeight - height) > 2 && performance.now() < end) { await frame(); }
+        await frame();
+        await frame();
+        """
+}
+
 /// One web view showing one mail's HTML, sized to its content (`MailHeight`) and zoomed out to fit its width
 /// (`MailWidth`). If WebKit's content process ends,
 /// as iOS does under memory pressure, it loads the mail again, up to three times for each `load(_:)`; after that it
@@ -21,6 +49,9 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     let webView: WKWebView
     /// The page's height, each time it changes.
     var onHeight: ((CGFloat) -> Void)?
+    /// Called once for each load, after its first height: the images at the mail's top are drawn, or `imageWait` is
+    /// over. A view that shows the mail before then can flash the page's white background (`MailOpening`).
+    var onReady: (() -> Void)?
     /// The last height reported, nil until the page is measured.
     private(set) var height: CGFloat?
     /// The scroll view's zoom at the load's first measurement, before the mail shows and a reader can pinch it.
@@ -51,6 +82,14 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// The view's width at the last measurement, nil until the page has loaded.
     private var measuredWidth: CGFloat?
     private var measurement = 0
+    /// How far the current load is from `onReady`.
+    private var opening = Opening.unmeasured
+    /// Goes up with each load, so a wait from an earlier one reports nothing.
+    private var load = 0
+    private let imageWait: Duration
+
+    private enum Opening { case unmeasured, waitingForImages, waitingForFrame, ready }
+
     /// The last measurement never saw a viewport as wide as the view, so it left the zoom alone: fit it again on
     /// the next content change, whatever the width.
     private var fitsAgain = false
@@ -70,19 +109,22 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// gave up on a viewport that never matched the view reports its height and owes a fit (`fitsAgain`), which the next
     /// content change makes. So this goes false once the newest measurement has fitted the page and reported its
     /// height, or has given up a second time at the same width, when the page keeps its zoom until the width changes.
-    var isMeasuring: Bool { measurementsUnderWay > 0 || fitsAgain }
+    /// The wait for the first images owes a measurement too, which it makes when it ends (decision 0181).
+    var isMeasuring: Bool { measurementsUnderWay > 0 || fitsAgain || opening == .waitingForImages }
     private var measurementsUnderWay = 0
     #endif
 
     /// `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
     /// never load, or nil for the list the app ships (`TrackerHosts.txt`). `fetcher`: how approved remote images
     /// are fetched, or nil for the app's own (`RemoteImageFetcher`). `fetchSlots`: the places fetches wait for, or
-    /// nil for the app's one set, which every page shares.
+    /// nil for the app's one set, which every page shares. `imageWait`: the longest `onReady` waits for images.
     init(open: @escaping @MainActor (URL) -> Void = MailWebPage.openInBrowser, images: MailImages? = nil,
          trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
          fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil,
+         imageWait: Duration = MailOpening.imageWait,
          now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.now = now
+        self.imageWait = imageWait
         self.open = open
         self.trackers = trackers
         remoteImages = RemoteImageSchemeHandler(fetcher: fetcher ?? RemoteImageFetcher.shared,
@@ -155,6 +197,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// process ends it calls `onLost` rather than loading a mail nobody is reading.
     func beginKeeping(onLost: @escaping () -> Void) {
         onHeight = nil
+        onReady = nil
         onGiveUp = nil
         onKeptPageLost = onLost
     }
@@ -178,6 +221,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         self.html = html
         loadedAt = nil
         openingScale = nil
+        opening = .unmeasured
+        load += 1
         measuredWidth = nil
         measurement += 1
         fitsAgain = false
@@ -358,7 +403,47 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             openingScale = openingScale ?? webView.scrollView.zoomScale
             #endif
             onHeight?(height)
+            openAfterMeasuring(height)
         }
+    }
+
+    /// Moves the load towards `onReady` after a measurement: the first one starts the wait for the images, and the
+    /// one made once they have arrived, which can have changed the height, the wait for a frame drawn at that height.
+    private func openAfterMeasuring(_ height: CGFloat) {
+        let this = load, limit = imageWait / .milliseconds(1)
+        switch opening {
+        case .unmeasured:
+            opening = .waitingForImages
+            Task { [weak self, imageWait] in
+                try? await Task.sleep(for: imageWait)
+                self?.becomeReady(load: this)
+            }
+            let bottom = (webView.window?.frame.height ?? 1_000) / webView.pageZoom
+            Task {
+                _ = try? await webView.callAsyncJavaScript(
+                    MailOpening.imagesScript, arguments: ["bottom": bottom, "limit": limit], in: nil,
+                    contentWorld: .defaultClient)
+                guard this == load, opening == .waitingForImages else { return }
+                opening = .waitingForFrame
+                measure()
+            }
+        case .waitingForFrame:
+            let cssHeight = height / webView.pageZoom
+            Task {
+                _ = try? await webView.callAsyncJavaScript(
+                    MailOpening.frameScript, arguments: ["height": cssHeight, "limit": limit], in: nil,
+                    contentWorld: .defaultClient)
+                becomeReady(load: this)
+            }
+        case .waitingForImages, .ready:
+            break
+        }
+    }
+
+    private func becomeReady(load: Int) {
+        guard load == self.load, opening != .ready else { return }
+        opening = .ready
+        onReady?()
     }
 
     /// The mail's markup is parsed: measure it now, before its images have loaded. The finished load measures again.
@@ -478,9 +563,17 @@ struct MailWebView<Footer: View>: View {
     /// Where its `cid:` images come from (FR-27), or nil to show none.
     var images: MailImages?
     var remoteImageCache: RemoteImageCache?
+    #if DEBUG
+    /// Tests: how remote images are fetched, or nil for the app's own way.
+    var fetcher: (any RemoteImageFetching)?
+    /// Tests: the longest the mail is held back for its images.
+    var imageWait = MailOpening.imageWait
+    #endif
     @ViewBuilder var footer: () -> Footer
     @Environment(\.keptMailPages) private var keptPages
     @State private var measuredHeight: CGFloat?
+    /// Whether the mail can show without a flash of its background (`MailOpening`).
+    @State private var ready = false
     @State private var reopened = ReopenedMailPage()
     @State private var failed = false
     #if DEBUG
@@ -495,7 +588,10 @@ struct MailWebView<Footer: View>: View {
 
     var body: some View {
         // A kept page's height is known before its view is made, so the view starts at its full size.
-        let height = measuredHeight ?? reopened.height(of: pageKey, in: keptPages)
+        let keptHeight = reopened.height(of: pageKey, in: keptPages)
+        let height = measuredHeight ?? keptHeight
+        // A kept page is drawn already. A new one has its full height before it shows, so it is drawn at that height.
+        let shows = height != nil && (ready || keptHeight != nil)
         VStack(alignment: .leading, spacing: 6) {
             if failed {
                 let text = HTMLText.plainText(fromHTML: html)
@@ -508,26 +604,33 @@ struct MailWebView<Footer: View>: View {
                     #endif
                 footer()
             } else {
-                // Start the page immediately at its real width. The first measurement sizes the web view and
-                // shows its footer together, even when the mail is still waiting for its images.
+                // Start the page immediately at its real width. The first measurement sizes the web view, and it
+                // shows with its footer once its images are drawn, or soon after when they are slow.
                 MailWebRepresentable(
-                    html: html, accessibilityID: accessibilityID, images: images,
-                    remoteImageCache: remoteImageCache, keptPages: keptPages, pageKey: pageKey, reopened: reopened,
-                    height: $measuredHeight, failed: $failed)
+                    html: html, accessibilityID: accessibilityID, makePage: makePage, keptPages: keptPages,
+                    pageKey: pageKey, reopened: reopened, height: $measuredHeight, ready: $ready, failed: $failed)
                     .frame(height: height ?? 28)
-                    .opacity(height == nil ? 0 : 1)
-                    .accessibilityHidden(height == nil)
+                    .opacity(shows ? 1 : 0)
+                    .accessibilityHidden(!shows)
                     .overlay {
-                        if height == nil {
+                        if !shows {
                             Color.clear
                                 .accessibilityElement()
                                 .accessibilityLabel("Loading message")
                         }
                     }
                     .padding(.top, 4)
-                if height != nil { footer() }
+                if shows { footer() }
             }
         }
+    }
+
+    private func makePage() -> MailWebPage {
+        #if DEBUG
+        MailWebPage(images: images, fetcher: fetcher, remoteImageCache: remoteImageCache, imageWait: imageWait)
+        #else
+        MailWebPage(images: images, remoteImageCache: remoteImageCache)
+        #endif
     }
 }
 
@@ -576,28 +679,33 @@ private struct MailWebRepresentable: UIViewRepresentable {
 
     let html: String
     let accessibilityID: String
-    let images: MailImages?
-    let remoteImageCache: RemoteImageCache?
+    let makePage: @MainActor () -> MailWebPage
     let keptPages: KeptMailPages?
     let pageKey: KeptMailPages.Key
     let reopened: ReopenedMailPage
     @Binding var height: CGFloat?
+    @Binding var ready: Bool
     @Binding var failed: Bool
 
     func makeCoordinator() -> Coordinator {
         // The second look is for a view made again in the same thread, such as one scrolled back into it.
         let kept = reopened.claim() ?? keptPages?.take(pageKey)
-        return Coordinator(page: kept ?? MailWebPage(images: images, remoteImageCache: remoteImageCache),
-                           isReopened: kept != nil, key: pageKey, keptPages: keptPages)
+        return Coordinator(page: kept ?? makePage(), isReopened: kept != nil,
+                           key: pageKey, keptPages: keptPages)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let page = context.coordinator.page
         page.webView.accessibilityIdentifier = accessibilityID
         page.onHeight = { height = $0 }
-        let html = html, failed = $failed
+        page.onReady = { ready = true }
+        let html = html, failed = $failed, ready = $ready
         page.onGiveUp = { failed.wrappedValue = true }
-        if context.coordinator.isReopened { return page.webView }
+        if context.coordinator.isReopened {
+            // A page made again in the same thread may have been drawn while no view was listening.
+            Task { ready.wrappedValue = true }
+            return page.webView
+        }
         Task {
             do { try await page.load(html) } catch { failed.wrappedValue = true }
         }
@@ -609,6 +717,7 @@ private struct MailWebRepresentable: UIViewRepresentable {
         // A closing thread's page may be in the thread opened after it by now.
         guard coordinator.keptPages == nil || coordinator.page.owner === coordinator else { return }
         coordinator.page.onHeight = { height = $0 }
+        coordinator.page.onReady = { ready = true }
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
