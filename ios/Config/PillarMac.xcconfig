@@ -3,6 +3,19 @@
 
 #include "Pillar.xcconfig"
 
+// How the app is signed (decision 0195). With no DEVELOPMENT_TEAM, it is signed to run on this Mac only, which needs no
+// account: that is a fresh checkout, scripts/test-mac and CI. With a team, set in Pillar.local.xcconfig, in Xcode or by
+// scripts/testflight, it is signed with the team's certificate and gets the Keychain access group a real sign-in is kept in.
+// macOS stops an app at launch that has the group and no provisioning profile to allow it, so a build with no team takes its
+// entitlements from PillarMacNoTeam.entitlements, the same but for the group.
+//
+// A setting's name ends in the team's ID here: with no team, it is one of the two below, and with any team, it isn't set
+// and the value after default= holds.
+PILLAR_MAC_IDENTITY_ = -
+PILLAR_MAC_ENTITLEMENTS_ = PillarMac/PillarMacNoTeam.entitlements
+CODE_SIGN_IDENTITY = $(PILLAR_MAC_IDENTITY_$(DEVELOPMENT_TEAM):default=Apple Development)
+CODE_SIGN_ENTITLEMENTS = $(PILLAR_MAC_ENTITLEMENTS_$(DEVELOPMENT_TEAM):default=PillarMac/PillarMac.entitlements)
+
 // The Mac app target's provisioning profile for a TestFlight archive. scripts/testflight upload mac writes this
 // git-ignored file for one archive and deletes it after; it doesn't exist otherwise.
 #include? "PillarMacSigning.local.xcconfig"

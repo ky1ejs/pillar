@@ -7,14 +7,24 @@ import Security
 /// - Parameters:
 ///   - service: the Keychain service the items live under. Changing it loses what an installed build kept.
 ///   - accessGroup: the Keychain access group, or nil for the target's own default group.
+///
+/// On a Mac the items are in the data protection keychain, as Google's SDK keeps its own (decision 0195), which only a target
+/// signed with a Keychain access group may add to.
 public func keychainSecretStore(service: String, accessGroup: String?) -> any SecretStore {
+    #if os(macOS)
+    KeychainSecretStore(service: service, accessGroup: accessGroup, asksForDataProtection: true)
+    #else
     KeychainSecretStore(service: service, accessGroup: accessGroup)
+    #endif
 }
 
 /// Generic-password items under one Keychain service, readable after the first unlock, on this device only.
 struct KeychainSecretStore: SecretStore {
     var service: String
     var accessGroup: String?
+    /// Names the data protection keychain in each query. A Mac uses its older file-based one otherwise. An iPhone has no
+    /// other, and its queries stay as installed builds wrote their items with.
+    var asksForDataProtection = false
 
     func read(_ key: String) throws -> Data? {
         var query = baseQuery(key)
@@ -65,6 +75,7 @@ struct KeychainSecretStore: SecretStore {
             kSecAttrAccount as String: key,
         ]
         if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        if asksForDataProtection { query[kSecUseDataProtectionKeychain as String] = true }
         return query
     }
 }

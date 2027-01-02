@@ -17,7 +17,7 @@ extension AppPlatform {
         makeSecrets: @escaping SecretStoreFactory = keychainSecrets
     ) -> AppPlatform {
         AppPlatform(
-            makeGoogle: makeGoogle, makeSecrets: makeSecrets,
+            makeGoogle: makeGoogle, makeSecrets: makeSecrets, configProblem: { nil },
             keychainService: "dev.kylejs.pillar.auth", keychainAccessGroup: nil,
             isProtectedDataAvailable: { UIApplication.shared.isProtectedDataAvailable },
             folders: {

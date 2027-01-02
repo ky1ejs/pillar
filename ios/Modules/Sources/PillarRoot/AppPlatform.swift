@@ -12,6 +12,7 @@ public struct AppPlatform {
 
     let makeGoogle: GoogleClientFactory
     let makeSecrets: SecretStoreFactory
+    let configProblem: @MainActor () -> ConfigProblem?
     let keychainService: String
     let keychainAccessGroup: String?
     let isProtectedDataAvailable: @MainActor () -> Bool
@@ -23,6 +24,8 @@ public struct AppPlatform {
     #endif
 
     /// - Parameters:
+    ///   - configProblem: what this build lacks to keep a sign-in, besides the settings in its Info.plist, or nil. Asked only
+    ///     when those are all there. The app then says so, as for a missing setting, and builds neither of the two above.
     ///   - keychainService: the Keychain service the session is kept under. Changing it signs an installed build's user
     ///     out.
     ///   - keychainAccessGroup: the Keychain access group, or nil for the target's own default. Changing it does the same.
@@ -39,6 +42,7 @@ public struct AppPlatform {
     ///     name the folder, the same one for each launch that shares the store.
     public init(
         makeGoogle: @escaping GoogleClientFactory, makeSecrets: @escaping SecretStoreFactory,
+        configProblem: @escaping @MainActor () -> ConfigProblem?,
         keychainService: String, keychainAccessGroup: String?,
         isProtectedDataAvailable: @escaping @MainActor () -> Bool, folders: @escaping @MainActor () -> AppFolders,
         logSubsystem: String, isOnline: @escaping @Sendable () async -> Bool,
@@ -46,6 +50,7 @@ public struct AppPlatform {
     ) {
         self.makeGoogle = makeGoogle
         self.makeSecrets = makeSecrets
+        self.configProblem = configProblem
         self.keychainService = keychainService
         self.keychainAccessGroup = keychainAccessGroup
         self.isProtectedDataAvailable = isProtectedDataAvailable

@@ -26,6 +26,17 @@ struct KeychainSecretStoreTests {
         ] as NSDictionary)
     }
 
+    /// The app's own store, as both app targets make it. These tests run on a Mac; the two above are the iPhone's queries.
+    @Test func aMacsItemsAreInTheDataProtectionKeychain() throws {
+        let made = keychainSecretStore(service: "service", accessGroup: nil)
+        let store = try #require(made as? KeychainSecretStore)
+        for query in [store.baseQuery("key"), store.newItem(Data("one".utf8), for: "key")] {
+            #expect(query[kSecUseDataProtectionKeychain as String] as? Bool == true)
+            #expect(query[kSecAttrService as String] as? String == "service")
+            #expect(query[kSecAttrAccessGroup as String] == nil)
+        }
+    }
+
     @Test func aNamedAccessGroupIsInBoth() {
         let store = KeychainSecretStore(service: "service", accessGroup: "group")
         #expect(store.baseQuery("key")[kSecAttrAccessGroup as String] as? String == "group")

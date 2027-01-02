@@ -30,6 +30,10 @@ mkdir -p "$repo/scripts" "$(dirname "$source_file")" "$tmp/bin" "$tmp/Xcode"
 cp "$ROOT/scripts/test-mac" "$ROOT/scripts/check-ios-warnings" "$ROOT/scripts/check-mac-icon" "$repo/scripts/"
 echo '{"pins": []}' >"$repo/ios/Package.resolved"
 echo '// source' >"$source_file"
+# As JSON, since the stand-in plutil prints a file as it is.
+shipped='{"com.apple.security.app-sandbox":true,"com.apple.security.network.client":true,"keychain-access-groups":["$(AppIdentifierPrefix)$(CFBundleIdentifier)"]}'
+shipped_file="$repo/ios/PillarMac/PillarMac.entitlements"
+echo "$shipped" >"$shipped_file"
 
 # Each stand-in adds a line to $CALLS, and the ones that run for a while their process ID to $PIDS.
 printf '%s\n' '#!/usr/bin/env bash' 'echo generate >>"$CALLS"' >"$repo/scripts/generate-ios-project"
@@ -152,7 +156,7 @@ case "$2" in
 esac
 EOF
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$ENTITLEMENTS"' >"$tmp/bin/codesign"
-printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = -extract ]; then grep "^$2=" "${!#}" | cut -d= -f2- | grep .; else cat; fi' >"$tmp/bin/plutil"
+printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = -extract ]; then grep "^$2=" "${!#}" | cut -d= -f2- | grep .; else cat "${!#}"; fi' >"$tmp/bin/plutil"
 # iconutil -c iconset -o DIR ICNS: a folder with the one image the stand-in icns has. sips -g pixelWidth FILE, assetutil --info FILE.
 printf '%s\n' '#!/usr/bin/env bash' 'mkdir -p "$4"; cp "$5" "$4/icon_512x512@2x.png"' >"$tmp/bin/iconutil"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "${!#}"; echo "  pixelWidth: $(cat "${!#}")"' >"$tmp/bin/sips"
@@ -234,6 +238,7 @@ grep -q 'PillarMac-MailWeb' "$CALLS" && fail "a run with no option built the mai
 pass "with no option it neither builds nor runs PillarMacMailTests, as CI runs it"
 [ "$(grep -c '^xcodebuild .* -scheme PillarMac .*-onlyUsePackageVersionsFromResolvedFile .*PILLAR_MAC_BUNDLE_ID=dev.kylejs.pillar.test-mac ' "$CALLS")" = 2 ] \
   || fail "a build wasn't of the Mac scheme, from the pins, under the tests' bundle ID: $(cat "$CALLS")"
+[ "$(grep -c '^xcodebuild .* DEVELOPMENT_TEAM=$' "$CALLS")" = 2 ] || fail "a build could be signed with a team from a local xcconfig: $(cat "$CALLS")"
 [ "$(grep -c -- '-configuration Release' "$CALLS")" = 1 ] || fail "it didn't build Release once: $(cat "$CALLS")"
 grep -q COMPILATION_CACHE "$CALLS" && fail "it used a compilation cache though CI keeps none"
 pass "both builds are of the PillarMac scheme, from ios/Package.resolved, and never under the shipped app's bundle ID"
@@ -320,6 +325,15 @@ for entitlements in '{}' '{"com.apple.security.network.client":true}' "${signed/
   ! grep -q 'launched the Release app' "$tmp/out" || fail "an app signed with $entitlements was launched"
 done
 pass "an app signed without the sandbox or with another entitlement fails the run"
+# What scripts/testflight signs the app with, which no run here launches.
+for entitlements in "$signed" "${shipped/\$(CFBundleIdentifier)/dev.kylejs.other}" \
+  "${shipped/%\}/,\"com.apple.security.network.server\":true\}}" "${shipped/app-sandbox\":true/app-sandbox\":false}"; do
+  echo "$entitlements" >"$shipped_file"
+  fails pass 1 "PillarMac.entitlements, which the shipped app is signed with, isn't what this app has"
+  ! grep -q 'launched the Release app' "$tmp/out" || fail "the run went on with $entitlements to ship"
+done
+echo "$shipped" >"$shipped_file"
+pass "a shipped app whose entitlements aren't the tested app's and the Keychain group fails the run"
 fails shipped-id-Debug 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
 ! grep -qx tests "$CALLS" || fail "a test build under the shipped bundle ID was launched"
 fails shipped-id-Release 1 "the app's bundle ID isn't dev.kylejs.pillar.test-mac"
