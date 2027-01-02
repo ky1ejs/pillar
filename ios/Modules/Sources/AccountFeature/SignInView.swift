@@ -3,7 +3,7 @@ import PillarUI
 import SwiftUI
 
 /// The signed-out screen: one "Sign in with Google" button, with what went wrong above it.
-struct SignInView: View {
+public struct SignInView: View {
     let state: AuthState
     let signIn: () -> Void
 
@@ -15,9 +15,12 @@ struct SignInView: View {
         static let notConfigured = "sign-in-not-configured"
     }
 
-    static let buttonTitle = "Sign in with Google"
+    public init(state: AuthState, signIn: @escaping () -> Void) {
+        self.state = state
+        self.signIn = signIn
+    }
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 16) {
             Spacer()
             // Posts letters while the sign-in is under way.
@@ -35,7 +38,7 @@ struct SignInView: View {
             Button(action: signIn) {
                 HStack {
                     if state == .signingIn { ProgressView() }
-                    Text(Self.buttonTitle)
+                    Text("Sign in with Google")
                 }
                 .frame(maxWidth: .infinity)
                 .foregroundStyle(Theme.onTint)
@@ -85,6 +88,7 @@ struct SignInView: View {
     }
 }
 
+#if DEBUG
 #Preview("Signed out") {
     SignInView(state: .signedOut(nil)) {}
 }
@@ -99,3 +103,4 @@ struct SignInView: View {
 #Preview("Not configured") {
     SignInView(state: .notConfigured(.missing(setting: AppConfig.Setting.clientID))) {}
 }
+#endif

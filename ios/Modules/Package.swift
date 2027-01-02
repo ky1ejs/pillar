@@ -32,6 +32,7 @@ let package = Package(
         .library(name: "MailWeb", targets: ["MailWeb"]),
         .library(name: "MailFeature", targets: ["MailFeature"]),
         .library(name: "ComposeFeature", targets: ["ComposeFeature"]),
+        .library(name: "AccountFeature", targets: ["AccountFeature"]),
         .library(name: "PillarUI", targets: ["PillarUI"]),
         .library(name: "PillarRoot", targets: ["PillarRoot"]),
     ],
@@ -135,6 +136,14 @@ let package = Package(
         .testTarget(
             name: "ComposeFeatureTests",
             dependencies: ["ComposeFeature", "PillarStore", "PillarSync", "PillarContacts", "PillarUI", grdb]),
+
+        // The screens of the account both apps show: the sign-in screen, and the sections of Settings about the account, the
+        // mail service, contacts' photos and signing out. Each app puts the sections in a Settings screen of its own.
+        .target(
+            name: "AccountFeature", dependencies: ["PillarAuth", "PillarAvatars", "PillarContacts", "PillarUI"],
+            swiftSettings: extensionSafe),
+        // What the views are named and say. ios/PillarMacTests shows them, in the Mac app.
+        .testTarget(name: "AccountFeatureTests", dependencies: ["AccountFeature", "PillarAuth"]),
 
         // The brand both apps share: colours, the pillar box and its splash, and the seam through which an app blacks
         // out mail in a bug report's screenshot (`redactedMail()`). SwiftUI only, so it builds for macOS and iOS. Its

@@ -15,7 +15,7 @@ final class AppLaunchTests: XCTestCase {
         // A real launch, which the other UI tests then share (`SharedApp`).
         let app = SharedApp.launch(auth: "signed-out")
 
-        // Kept in step with SignInView.ID, which the unit tests pin.
+        // Kept in step with SignInView.ID, which AccountFeature's tests pin.
         let signIn = app.descendants(matching: .any)["sign-in-view"]
         XCTAssertTrue(signIn.appears(within: 10), "The sign-in screen didn't appear after launch")
     }

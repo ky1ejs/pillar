@@ -99,6 +99,8 @@ targets:
         product: MailFeature
       - package: Modules
         product: ComposeFeature
+      - package: Modules
+        product: AccountFeature
       # The session, the mail model and the fake-data mode, which both apps build at launch.
       - package: Modules
         product: PillarRoot
