@@ -97,6 +97,30 @@ struct MarkReadTests {
         #expect(fixture.syncer.marks == (readElsewhere ? [] : [["m2"]]))
     }
 
+    @Test func theThreadsBesideTheOpenOneInThePagerStayUnread() async throws {
+        let fixture = try await fixture()
+        try fixture.mail.store.apply(SyncBatch(messages: ["t0", "t2"].map { thread in
+            Message(id: "m-\(thread)", threadID: thread,
+                    internalDate: Date(timeIntervalSince1970: 1_797_000_000 + (thread == "t0" ? 600 : -600)),
+                    labelIDs: Self.unread, snippet: "",
+                    headers: MessageHeaders(subject: thread, from: EmailAddress(address: "ada@example.com")))
+        }))
+        try await wait { fixture.mail.threads.map(\.id) == ["t0", "t1", "t2"] }
+        let host = try ImageHost()
+        defer { host.close() }
+
+        show(NavigationStack {
+            ThreadPagerView(mail: fixture.mail, route: ThreadRoute(threadID: "t1"), list: { fixture.mail.threads })
+        }
+        .environment(\.scenePhase, .active)
+        .environment(\.threadTriage, fixture.triage), in: host)
+
+        try await wait { fixture.syncer.marks == [["m2"]] }
+        try await settle()
+        #expect(fixture.syncer.marks == [["m2"]])
+        #expect(fixture.mail.threads.filter(\.isUnread).map(\.id) == ["t0", "t2"])
+    }
+
     @Test func aMessageThatArrivesInTheOpenThreadIsMarkedToo() async throws {
         let fixture = try await fixture()
         let host = try ImageHost()

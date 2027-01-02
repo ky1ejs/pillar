@@ -16,7 +16,7 @@ public struct InboxRow: View {
     public var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Circle()
-                .fill(thread.isUnread ? Color.accentColor : .clear)
+                .fill(UnreadDot(isUnread: thread.isUnread))
                 .frame(width: 8, height: 8)
                 .padding(.top, 6)
                 .accessibilityHidden(true)
@@ -57,5 +57,18 @@ public struct InboxRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityValue(thread.isUnread ? "Unread" : "")
+    }
+}
+
+/// The unread dot's colour: the accent colour, or white where a Mac list draws the row selected on the accent colour.
+///
+/// It is a style because a list tells every style that, as it is resolved. Whether a view in the row that reads
+/// `backgroundProminence` from its environment is told depends on the modifiers around it: the Mac inbox's row wasn't.
+private struct UnreadDot: ShapeStyle {
+    let isUnread: Bool
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        guard isUnread else { return .clear }
+        return environment.backgroundProminence == .increased ? .white : .accentColor
     }
 }

@@ -5,6 +5,18 @@ final class SnoozedTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// The system's More Actions menu snoozes; then the row in Snoozed must open.
+    @MainActor
+    func testASnoozedConversationOpens() {
+        let app = SharedApp.start(auth: "signed-in", gmail: "fixture")
+        schedule("t-garden", in: app, preset: "snooze-one-hour")
+        openSnoozed(app)
+        let row = element(app, "snoozed-row-t-garden")
+        XCTAssertTrue(row.appears(within: 10))
+        row.tap()
+        XCTAssertTrue(element(app, "thread-t-garden").appears(within: 10), "The snoozed conversation didn't open")
+    }
+
     @MainActor
     func testOfflineSchedulesAreSortedRescheduledAndRestored() {
         let fixture = SharedApp.start(auth: "signed-in", gmail: "fixture")
@@ -52,7 +64,18 @@ final class SnoozedTests: XCTestCase {
         let dateControl = picker.buttons.firstMatch
         XCTAssertTrue(dateControl.appears(within: 5))
         dateControl.tap()
-        let custom = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: Date.now.addingTimeInterval(3600)))
+        let selected = Date.now.addingTimeInterval(3600)
+        let custom = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: selected))
+        // The calendar opens on the selected date's month, and the day after it can be in the next one.
+        if !Calendar.current.isDate(custom, equalTo: selected, toGranularity: .month) {
+            app.buttons["Next Month"].tap()
+            // Until the old month has gone, the new one's days can't be tapped.
+            let oldDay = app.buttons.matching(NSPredicate(
+                format: "label CONTAINS[c] %@",
+                selected.formatted(.dateTime.month(.wide).day())
+            )).firstMatch
+            XCTAssertTrue(oldDay.disappears(within: 5))
+        }
         let calendarDay = app.buttons.matching(NSPredicate(
             format: "label CONTAINS[c] %@",
             custom.formatted(.dateTime.month(.wide).day())

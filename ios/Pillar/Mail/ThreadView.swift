@@ -15,34 +15,40 @@ import SwiftUI
 /// be (`ThreadModel.fetchIfOutOfInbox()`, decision 0070).
 struct ThreadView: View {
     @State var model: ThreadModel
+    /// Whether this is the thread on screen, of those `ThreadPagerView` holds. Only it has the bottom bar, is fetched
+    /// and is marked read.
+    var isCurrent = true
     /// Opens the compose sheet on a Reply, Reply All or Forward of a message (`MainView`). Nil hides the actions.
     var remoteImageCache: RemoteImageCache?
     var onReply: ((Draft.Kind, ThreadMessage) -> Void)?
+    /// Called once the thread is archived or trashed.
+    var onLeave: () -> Void = {}
     /// True only while an attachment's preview fully covers the thread, as `MainView` does for Settings, so the
     /// thread's marks don't paint over the preview. The preview is mail too, so it carries its own mark.
     @State private var previewCoversMail = false
     @State private var snoozePicker: SnoozePickerRequest?
     @State private var snoozePickerCoversMail = false
     @Environment(\.threadTriage) private var triage
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.mailtoArrivals) private var mailtoArrivals
-    @State private var archiving = false
+    @State private var triaging = false
     @State private var archiveFailed = false
+    @State private var trashFailed = false
+    @AppStorage(ThreadActionsSide.key) private var actionsSide = ThreadActionsSide.right
     @Environment(\.mailIsCovered) private var coveredFromAbove
     @Environment(\.scenePhase) private var scenePhase
 
     /// The messages open in front of the user that Gmail verified: none while the app isn't in use, when a push can
     /// sync mail nobody has seen into the thread left on screen.
-    private var openedMessageIDs: [String] { scenePhase == .active ? model.verifiedMessageIDs : [] }
+    private var openedMessageIDs: [String] { isCurrent && scenePhase == .active ? model.verifiedMessageIDs : [] }
 
     /// The unread messages open in front of the user: none while the app isn't in use, as above, or while the account
     /// that would mark them read is still being restored.
     private var unreadOnScreen: Set<String> {
-        scenePhase == .active && triage != nil ? model.unreadMessageIDs : []
+        isCurrent && scenePhase == .active && triage != nil ? model.unreadMessageIDs : []
     }
 
     /// Whether the thread is open in front of the user with nothing in it unread, just marked or read elsewhere.
-    private var isReadOnScreen: Bool { scenePhase == .active && model.isRead }
+    private var isReadOnScreen: Bool { isCurrent && scenePhase == .active && model.isRead }
 
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
@@ -90,7 +96,7 @@ struct ThreadView: View {
                         Divider()
                         // Black in a bug report's screenshot: sender, recipients and body are mail.
                         MessageView(item: item, attachments: model.attachments, opener: model.opener, remoteImageCache: remoteImageCache, onReply: onReply)
-                            .padding()
+                            .padding(.vertical)
                             .redactedMail()
                     }
                 }
@@ -99,38 +105,30 @@ struct ThreadView: View {
         .environment(\.mailIsCovered, coveredFromAbove || previewCoversMail || snoozePickerCoversMail)
         .accessibilityIdentifier(ID.view(model.threadID))
         .navigationBarTitleDisplayMode(.inline)
+        // Within the thumb's reach.
         .toolbar {
-            if let triage, !model.messages.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages) {
-                        snoozePicker = SnoozePickerRequest(returnAt: $0)
-                    }
-                }
-            }
-            if let triage, model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Archive", systemImage: "archivebox") {
-                        archiving = true
-                        Task {
-                            defer { archiving = false }
-                            do {
-                                try await triage.archive(model.threadID)
-                                dismiss()
-                            } catch {
-                                archiveFailed = true
-                            }
-                        }
-                    }
-                    .disabled(archiving)
-                    .accessibilityIdentifier("thread-archive")
+            if isCurrent, let triage, !model.messages.isEmpty {
+                switch actionsSide {
+                case .left:
+                    archiveAndTrash(triage)
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+                    moreActions(triage)
+                case .right:
+                    moreActions(triage)
+                    ToolbarSpacer(.flexible, placement: .bottomBar)
+                    archiveAndTrash(triage)
                 }
             }
         }
         .alert("Conversation Couldn't Be Archived", isPresented: $archiveFailed) {
             Button("OK", role: .cancel) {}
         }
+        .alert("Conversation Couldn't Be Moved to Trash", isPresented: $trashFailed) {
+            Button("OK", role: .cancel) {}
+        }
         // Opened from search, a thread out of the inbox is fetched from Gmail as it opens (decision 0070).
-        .task {
+        .task(id: isCurrent) {
+            guard isCurrent else { return }
             await model.fetchIfOutOfInbox()
             await model.fetchMissingVerdicts()
         }
@@ -168,6 +166,47 @@ struct ThreadView: View {
             model.opener.preview = nil
         }
         .onChange(of: model.opener.preview) { if model.opener.preview == nil { previewCoversMail = false } }
+    }
+
+    @ToolbarContentBuilder private func archiveAndTrash(_ triage: ThreadTriageActions) -> some ToolbarContent {
+        if model.messages.contains(where: { $0.message.labelIDs.contains(PillarStore.Label.inboxID) }) {
+            ToolbarItem(placement: .bottomBar) {
+                Button("Archive", systemImage: "archivebox") {
+                    leave(onFailure: $archiveFailed) { try await triage.archive(model.threadID) }
+                }
+                .disabled(triaging)
+                .accessibilityIdentifier("thread-archive")
+            }
+        }
+        ToolbarItem(placement: .bottomBar) {
+            Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                leave(onFailure: $trashFailed) { try await triage.moveToTrash(model.threadID) }
+            }
+            .disabled(triaging)
+            .accessibilityIdentifier("thread-trash")
+        }
+    }
+
+    private func moreActions(_ triage: ThreadTriageActions) -> some ToolbarContent {
+        ToolbarItem(placement: .bottomBar) {
+            ThreadTriageMenu(actions: triage, threadID: model.threadID, messages: model.messages) {
+                snoozePicker = SnoozePickerRequest(returnAt: $0)
+            }
+        }
+    }
+
+    /// Takes the thread out of the list and moves on, or raises `failed`.
+    private func leave(onFailure failed: Binding<Bool>, _ edit: @escaping @MainActor () async throws -> Void) {
+        triaging = true
+        Task {
+            defer { triaging = false }
+            do {
+                try await edit()
+                onLeave()
+            } catch {
+                failed.wrappedValue = true
+            }
+        }
     }
 }
 
@@ -255,6 +294,7 @@ struct MessageView: View {
         let message = item.message
         VStack(alignment: .leading, spacing: 6) {
             MessageHeader(message: message)
+                .padding(.horizontal)
             let content = MessageContent(item)
             switch content.body {
             case .html(let html):
@@ -266,12 +306,15 @@ struct MessageView: View {
                     remoteImageCache: remoteImageCache
                 ) {
                     footer(content)
+                        .padding(.horizontal)
                 }
             case .plain(let text):
                 PlainMailText(text: text)
                     .padding(.top, 4)
+                    .padding(.horizontal)
                     .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 footer(content)
+                    .padding(.horizontal)
             case nil:
                 // A body that was never fetched, or a mail with no text part. With attachments, the list is the
                 // body; with none, the placeholder says so, so the space is never blank (FR-27).
@@ -280,9 +323,11 @@ struct MessageView: View {
                         .italic()
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
+                        .padding(.horizontal)
                         .accessibilityIdentifier(ThreadView.ID.body(message.id))
                 }
                 footer(content)
+                    .padding(.horizontal)
             }
         }
     }

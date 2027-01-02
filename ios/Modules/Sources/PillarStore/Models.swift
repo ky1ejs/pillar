@@ -136,7 +136,8 @@ public struct Message: Sendable, Hashable, Identifiable {
     public var id: String
     /// Gmail's thread id. Messages with the same thread id are one thread (FR-20).
     public var threadID: String
-    /// Gmail's `internalDate`: when Gmail received the message. Threads and messages are ordered by it.
+    /// When the message reached the mailbox: Gmail's `internalDate`, or the later time on the message's `Received`
+    /// header (decision 0186). Threads and messages are ordered by it.
     public var internalDate: Date
     /// Gmail label ids, system (`INBOX`, `UNREAD`, ...) and user (`Label_...`).
     public var labelIDs: Set<String>

@@ -351,7 +351,8 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(first.appears(within: 5), "The forward has no previews")
         XCTAssertGreaterThanOrEqual(first.frame.minY, body.frame.maxY - 1, "The previews aren't under the message")
         XCTAssertTrue(element(app, "compose-attachment-1").exists)
-        app.typeText("dev@example.com")
+        // The comma commits the address: an uncommitted entry reopens as the entry, not a chip (0184).
+        app.typeText("dev@example.com,")
         keepDraft(app)
 
         continueDraft(app, from: "message-forward-m-receipt-1")
@@ -390,7 +391,8 @@ final class ReplyTests: XCTestCase {
         XCTAssertTrue(element(app, "compose-view").appears(within: 10), "The compose sheet didn't open")
         let to = field(app, "compose-to")
         to.tap()
-        to.typeText("dev@example.com")
+        // The comma commits the address: an uncommitted entry reopens as the entry, not a chip (0184).
+        to.typeText("dev@example.com,")
         app.buttons["compose-cancel"].tap()
         let keep = app.buttons["Keep Draft"]
         XCTAssertTrue(keep.appears(within: 5), "Cancel didn't offer to keep the draft")

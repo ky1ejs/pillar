@@ -28,6 +28,122 @@ struct MailViewsTests {
         ])
     }
 
+    /// The unread dot is the accent colour, as is the row a Mac list draws selected in the window in front, so it is white
+    /// there. In another window that row is grey, and the dot stays as it is. By what a real list draws.
+    @Test(arguments: [true, false])
+    func theUnreadDotShowsOnASelectedRow(inFront: Bool) async throws {
+        let thread = MailModel(store: try Cached.store(), syncer: ScriptedSyncer()).threads[0]
+        let window = ListWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.inFront = inFront
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: TwoRows(thread: thread))
+        window.contentView = host
+        window.layoutIfNeeded()
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
+        }
+        /// The colour in the middle of a row's dot, which is 8 points wide, 6 below the row's top and 4 more below the
+        /// cell's, or the colour beside it.
+        func dot(_ row: Int, x: CGFloat = 4) throws -> NSColor {
+            let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / host.bounds.width
+            let list = try #require(table(in: host))
+            let cell = host.convert(list.frameOfCell(atColumn: 0, row: row), from: list)
+            return try #require(image.colorAt(x: Int((cell.minX + x) * scale), y: Int((cell.minY + 14) * scale)))
+        }
+        func isWhite(_ colour: NSColor) -> Bool {
+            min(colour.redComponent, colour.greenComponent, colour.blueComponent) > 0.95
+        }
+        try await waitForMail("the list's rows") { table(in: host)?.numberOfRows == 2 }
+        let list = try #require(table(in: host))
+        // The rows get their heights, and so their places, after the list has them.
+        try await waitForMail("the dots") { try dot(0) == dot(1) && dot(0) != dot(0, x: 11) }
+        let accent = try dot(0)
+        #expect(!isWhite(accent))
+
+        window.makeFirstResponder(list)
+        list.selectRowIndexes([1], byExtendingSelection: false)
+        try await waitForMail("the list to draw the row selected", seen: {
+            let row = list.rowView(atRow: 1, makeIfNecessary: false)
+            return "Selected \(list.selectedRowIndexes.map(\.self)), \(row.map { "\($0.isSelected) \($0.isEmphasized)" } ?? "no row")."
+        }) {
+            list.rowView(atRow: 1, makeIfNecessary: false).map { $0.isSelected && $0.isEmphasized == inFront } == true
+        }
+
+        if inFront {
+            try await waitForMail("a white dot", seen: { "It is \((try? dot(1)).map(String.init(describing:)) ?? "nowhere")." }) {
+                try isWhite(dot(1))
+            }
+        } else {
+            #expect(try dot(1) == accent)
+        }
+        #expect(try dot(0) == accent)
+
+        list.deselectAll(nil)
+        try await waitForMail("the accent colour again") { try dot(1) == accent }
+    }
+
+    /// With nothing else on the row: a modifier can change what the list tells the views in it.
+    private struct TwoRows: View {
+        let thread: InboxThread
+        @State private var selection: Int?
+
+        var body: some View {
+            List(selection: $selection) {
+                ForEach([0, 1], id: \.self) { _ in InboxRow(thread: thread) }
+            }
+        }
+    }
+
+    /// Draws as the window in front does, or as one behind it, though the tests' process is never the one in front. AppKit
+    /// asks a window's `hasKeyAppearance`, which it doesn't declare, before it draws a selected row on the accent colour.
+    private final class ListWindow: NSWindow {
+        var inFront = false
+        override var isKeyWindow: Bool { inFront }
+        @objc(hasKeyAppearance) var drawsAsKey: Bool { inFront }
+    }
+
+    /// What stands in for the rows, by the identifiers the iPhone's UI tests look for.
+    @Test func anInboxWithNoRowsSaysWhy() async throws {
+        func shown(_ mail: MailModel, grants: Bool = true) async throws -> [String] {
+            let placeholder = InboxPlaceholder(mail: mail, onGrantAccess: grants ? {} : nil)
+            return try await elements(of: placeholder) { !$0.isEmpty }.map(\.id).filter { !$0.isEmpty }
+        }
+        #expect(try await shown(MailModel(store: .inMemory(), syncer: ScriptedSyncer())).contains("inbox-first-sync"))
+
+        let synced = try MailStore.inMemory()
+        try synced.apply(SyncBatch(historyID: "100"))
+        #expect(try await shown(MailModel(store: synced, syncer: ScriptedSyncer())).contains("inbox-empty"))
+
+        let refused = MailModel(store: try .inMemory(), syncer: ScriptedSyncer { throw GmailRefusals.scopeMissing })
+        await refused.refresh()
+        #expect(try await shown(refused) == ["inbox-failed", "inbox-grant-access", "inbox-retry"])
+        #expect(try await shown(refused, grants: false) == ["inbox-failed", "inbox-retry"])
+
+        let offline = MailModel(store: try .inMemory(), syncer: ScriptedSyncer { throw URLError(.notConnectedToInternet) })
+        await offline.refresh()
+        #expect(try await shown(offline) == ["inbox-failed", "inbox-retry"])
+
+        let cached = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
+        #expect(try await elements(of: VStack { InboxPlaceholder(mail: cached, onGrantAccess: {}); Text("end") }) {
+            !$0.isEmpty
+        }.map(\.value) == ["end"])
+    }
+
+    @Test func aFailedSyncOverMailIsANoteWithTheButtonThatHelps() async throws {
+        func shown(offers: Bool) async throws -> [Element] {
+            try await elements(of: VStack {
+                InboxSyncNote(note: "Gmail refused.", offersGmailAccess: offers, onGrantAccess: {})
+            }) { !$0.isEmpty }
+        }
+        #expect(try await shown(offers: true).map(\.id) == ["inbox-sync-error", "inbox-grant-access"])
+        let alone = try await shown(offers: false)
+        #expect(alone.map(\.id) == ["inbox-sync-error"] && alone.map(\.value) == ["Gmail refused."])
+    }
+
     @Test func theSearchResultsHaveTheirSwitchAndList() async throws {
         let mail = MailModel(store: try Cached.store(), syncer: ScriptedSyncer())
         mail.search.text = "fernsby"

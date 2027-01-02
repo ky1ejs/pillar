@@ -1204,6 +1204,20 @@ struct MailWebPageTests {
     }
     #endif
 
+    /// A long line in a `<pre>`, as in a quoted diff, wraps rather than zooming the whole mail out (decision 0190).
+    /// A mail that keeps its own `white-space` is zoomed as any wide mail is.
+    @Test(arguments: [("", true), ("white-space:pre", false)])
+    func aLongPreformattedLineWraps(style: String, wraps: Bool) async throws {
+        let line = String(repeating: "quoted words ", count: 20)
+        let host = try Host()
+        defer { host.close() }
+        let page = MailWebPage(open: { _ in })
+        host.show(page.webView)
+        try await page.load("<pre style=\"\(style)\">\(line)</pre>")
+        #expect(await page.settles())
+        #expect((page.webView.pageZoom == 1) == wraps, "Zoom \(page.webView.pageZoom)")
+    }
+
     /// Images that arrive after the first measurement can undo the caps: one wider than the screen leaves the mail
     /// zoomed out with its sender's styles as they were, also when it is in a box that would clip it.
     @Test(arguments: ["", "overflow:hidden"])
@@ -1617,19 +1631,18 @@ extension MailWebPageTests {
     }
     #endif
 
-    /// FR-27: a mail that sets no margin of its own on its body keeps WebKit's 8 pixels, as an ordinary web view
-    /// shows it; the app sets none.
-    @Test func aMailsBodyKeepsWebKitsMargin() async throws {
+    /// A mail that sets no margin of its own on its body gets the page's 16 pixels at each side, and a mail that
+    /// sets one keeps it, so it can reach the screen's edges (decision 0191).
+    @Test(arguments: [("", 16.0), ("<style>body{margin:0}</style>", 0.0)])
+    func aMailsOwnBodyMarginReplacesThePages(style: String, margin: Double) async throws {
         let host = try Host()
         defer { host.close() }
         let page = MailWebPage(open: { _ in })
         host.show(page.webView)
-        try await page.load(OddMail.plainNotification)
+        try await page.load(style + OddMail.plainNotification)
         let app = try await Self.layout(of: page.webView)
-        let safari = try await Self.reference(OddMail.plainNotification, in: host)
-        #expect(app.bodyMargin == "8px" && safari.bodyMargin == "8px")
-        #expect(abs(app.box("first").left - 8) < 0.5, "\(app.boxes)")
-        #expect(abs(app.gap("first", "second") - safari.gap("first", "second")) < 0.5, "\(app.boxes)")
+        #expect(app.bodyMargin == "\(Int(margin))px")
+        #expect(abs(app.box("first").left - margin) < 0.5, "\(app.boxes)")
     }
 
     /// FR-25, FR-27: an image with a declared size takes its box before it loads, so the text below it doesn't move

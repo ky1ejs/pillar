@@ -10,7 +10,7 @@ function stubGitHub(state) {
   const heads = [];
   const github = {
     // Lists every open PR into main, or the reviews of the PR being checked.
-    paginate: Object.assign(async (method, args) => (args.pull_number ? state.reviews : state.open ?? [state.pull]), {
+    paginate: Object.assign(async (method, args) => (args.pull_number ? state.reviews : (state.open ?? [state.pull]).map(intoMain)), {
       iterator: async function* (route, { ref }) {
         assert.equal(ref, `refs/heads/${state.branch ?? state.pull.head.ref}`);
         // Two pages, to check the walk goes on past the first.
@@ -29,10 +29,10 @@ function stubGitHub(state) {
       },
       pulls: {
         list: async (args) => {
-          assert.equal(args.base, "main");
+          assert.equal(args.base, undefined);
           assert.equal(args.state, "open");
           heads.push(args.head);
-          return { data: [state.pull] };
+          return { data: (state.listed ?? [state.pull]).map(intoMain) };
         },
         get: async () => ({ data: state.pull }),
         listCommits: async () => ({ data: (state.commits ?? []).map((message) => ({ commit: { message } })) }),
@@ -42,6 +42,8 @@ function stubGitHub(state) {
   };
   return { github, statuses, heads };
 }
+
+const intoMain = (pull) => ({ base: { ref: "main" }, ...pull });
 
 function contextFor(headOwner, headBranch) {
   return {
@@ -154,6 +156,24 @@ test("a commit passes when any open PR at that commit passes", async () => {
   admin.head = { ...admin.head, sha: "d" };
   assert.equal(await gate.runGate({ github, context: contextFor("mallory", "feature"), core }, { attempts: 1, delayMs: 1 }), null);
   assert.deepEqual(statuses.at(-1).slice(0, 3), ["c", "pending", "review-gate"]);
+});
+
+test("gates a PR in a stack bound for main, and no other PR into another branch", async () => {
+  const head = { ref: "feature", sha: "c", repo: { full_name: "example/repo" } };
+  const pull = { number: 7, user: { login: "alex" }, head, base: { ref: "lower" } };
+  const state = { pull, branch: "feature", reviews: [], activity: [push("c", "alex", "branch_creation")] };
+  const context = contextFor("example", "feature");
+  const run = () => gate.runGate({ github, context, core }, { attempts: 1, delayMs: 1 });
+  const { github, statuses } = stubGitHub(state);
+
+  assert.equal(await run(), null);
+  state.pull = { ...pull, stack: { base: { ref: "release" } } };
+  assert.equal(await run(), null);
+  assert.equal(statuses.length, 0);
+
+  state.pull = { ...pull, stack: { base: { ref: "main" } } };
+  assert.deepEqual(await run(), { number: 7, sha: "c" });
+  assert.deepEqual(statuses.at(-1).slice(0, 3), ["c", "success", "review-gate"]);
 });
 
 test("a failed read sets an error status, with a warning, rather than failing the job", async () => {

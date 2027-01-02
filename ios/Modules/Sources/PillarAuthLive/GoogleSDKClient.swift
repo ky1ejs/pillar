@@ -6,24 +6,37 @@ import PillarAuth
 import UIKit
 
 /// What Google's sheet is presented from.
-public typealias SignInPresenter = UIViewController
+typealias SignInPresenter = UIViewController
 #else
 import AppKit
 
 /// What Google's sheet is presented from.
-public typealias SignInPresenter = NSWindow
+typealias SignInPresenter = NSWindow
 #endif
 
+// The function is written out for each system, and the aliases stay internal. A public alias here has one symbol ID for two
+// declarations, one for each system, and in some scans `scripts/dead-code ios` then reports one as needlessly public.
+
+#if canImport(UIKit)
 /// Google Sign-In through Google's SDK. Building it sets up the SDK's shared instance, which reads and writes the
 /// Keychain and UserDefaults, so no test does.
 /// - Parameter presenter: what to present Google's sheet from, asked each time one is about to show. Nil when there is
 ///   nothing to present from: the call then fails.
 @MainActor
 public func googleSignInClient(
-    config: GoogleConfig, presenter: @escaping @MainActor () -> SignInPresenter?
+    config: GoogleConfig, presenter: @escaping @MainActor () -> UIViewController?
 ) -> any GoogleSignInClient {
     GoogleSDKClient(config: config, presenter: presenter)
 }
+#else
+/// Google Sign-In through Google's SDK, as on the iPhone, with the sheet presented from a window.
+@MainActor
+public func googleSignInClient(
+    config: GoogleConfig, presenter: @escaping @MainActor () -> NSWindow?
+) -> any GoogleSignInClient {
+    GoogleSDKClient(config: config, presenter: presenter)
+}
+#endif
 
 /// Google Sign-In through Google's SDK. Kept as thin as it can be: each method calls the SDK once and turns the
 /// answer into the app's types, so `AuthModel` holds every decision and the fake exercises it. No test signs in

@@ -8,7 +8,6 @@ public struct ThreadTriageMenu: View {
     let messages: [ThreadMessage]
     let chooseSnoozeTime: (Date?) -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var isEditing = false
     @State private var editFailed = false
     @State private var snoozeReturnTime: Date?
@@ -25,15 +24,7 @@ public struct ThreadTriageMenu: View {
     }
 
     public var body: some View {
-        Menu("More Actions", systemImage: "ellipsis.circle") {
-            Button("Move to Trash", systemImage: "trash", role: .destructive) {
-                edit {
-                    try await actions.moveToTrash(threadID)
-                    dismiss()
-                }
-            }
-            .accessibilityIdentifier("thread-trash")
-
+        Menu("More Actions", systemImage: "ellipsis") {
             Button(snoozeReturnTime == nil ? "Snooze…" : "Change Snooze Time…", systemImage: "clock") {
                 chooseSnoozeTime(snoozeReturnTime)
             }

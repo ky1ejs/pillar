@@ -60,9 +60,9 @@ jobs:
       contents: read
       actions: read
     outputs:
-      service: ${{ steps.targets.outputs.service }}
-      ios: ${{ steps.targets.outputs.ios }}
-      mac: ${{ steps.targets.outputs.mac }}
+      service: ${{ steps.passed.outputs.cache-hit == 'true' && 'false' || steps.targets.outputs.service }}
+      ios: ${{ steps.passed.outputs.cache-hit == 'true' && 'false' || steps.targets.outputs.ios }}
+      mac: ${{ steps.passed.outputs.cache-hit == 'true' && 'false' || steps.targets.outputs.mac }}
       test-ios-tested: ${{ steps.tested.outputs.test-ios }}
       test-mac-tested: ${{ steps.tested.outputs.test-mac }}
       dead-code-ios-tested: ${{ steps.tested.outputs.dead-code-ios }}
@@ -77,6 +77,16 @@ jobs:
           persist-credentials: false
           # The whole history, so scripts/ci-changed has the base to diff against.
           fetch-depth: 0
+      # GitHub starts a run again without a new merge commit, as when a PR joins a stack. When a run of this commit
+      # already passed, the targets' jobs are skipped (decision 0189).
+      - name: Find whether this merge commit already passed
+        id: passed
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ci-passed-${{ github.sha }}
+          path: ci-passed
+          lookup-only: true
       - name: Work out the targets the change touches
         id: targets
         env:
@@ -501,3 +511,12 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: scripts/ci-complete "$GITHUB_EVENT_NAME" "$GITHUB_REF" <<<"$NEEDS"
+      - name: Note that this merge commit passed
+        if: github.event_name == 'pull_request'
+        run: echo "$GITHUB_SHA" > ci-passed
+      - name: Save the note
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ci-passed-${{ github.sha }}
+          path: ci-passed
