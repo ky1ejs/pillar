@@ -33,7 +33,7 @@ extension RemoteImages {
 
         public let kind: Kind
         /// Each URL as WebKit resolved it, or nil where it couldn't be.
-        public let urls: [URL?]
+        let urls: [URL?]
     }
 
     /// What the page does with one reference.
