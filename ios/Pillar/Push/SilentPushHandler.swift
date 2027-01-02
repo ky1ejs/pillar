@@ -50,7 +50,7 @@ struct SilentPushHandler {
                     try await syncer.sync()
                     answer.give(.newData)
                 } catch {
-                    Self.log.error("silent push sync failed: \(String(describing: error), privacy: .public)")
+                    Self.log.error("silent push sync failed: \(logDescription(of: error), privacy: .public)")
                     answer.give(.failed)
                 }
             }

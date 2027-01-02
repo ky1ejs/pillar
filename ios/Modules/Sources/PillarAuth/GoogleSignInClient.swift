@@ -1,3 +1,4 @@
+import PillarSync
 import Foundation
 
 /// The OAuth scopes the app asks for beyond what sign-in itself asks for (`openid`, `email`, `profile`).
@@ -46,7 +47,7 @@ public struct GoogleSignInResult: Equatable, Sendable {
 }
 
 /// How a call into Google Sign-In failed, sorted by what the app does about it (`GoogleErrorClassifier`).
-public enum GoogleSignInClientError: Error, Equatable, Sendable {
+public enum GoogleSignInClientError: LogSafeError, Equatable, Sendable {
     /// The user closed the sign-in sheet.
     case cancelled
     /// No session is kept, or Google says the grant is gone (revoked or expired): sign in again.

@@ -80,7 +80,7 @@ struct SyncFailureTests {
         failing.error = nil
         await mail.refresh()
         #expect(mail.lastFailureDiagnostic == nil)
-        #expect(MailModel.diagnostic(for: URLError(.notConnectedToInternet)) == "URLError code=-1009")
-        #expect(MailModel.diagnostic(for: GmailError.notFound) == "GmailError.notFound")
+        #expect(logDescription(of: URLError(.notConnectedToInternet)) == "URLError code=-1009")
+        #expect(logDescription(of: GmailError.notFound) == "GmailError.notFound")
     }
 }
