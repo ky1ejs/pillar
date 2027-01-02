@@ -9,7 +9,7 @@ import WebKit
 let logoPNG = FakeGmailServer.logo
 
 extension TrackerHosts {
-    /// A list of these hosts, read as the file is, as ios/PillarTests/Mail/RemoteImagesTests.swift has it.
+    /// A list of these hosts, read as the file is, as ios/PillarTests/Mail/MailImagesTests.swift has it.
     init(_ hosts: [String]) { self.init(text: hosts.joined(separator: "\n")) }
 }
 

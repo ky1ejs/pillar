@@ -92,6 +92,9 @@ targets:
       # Google's SDK and the Keychain. Only app targets link it (decision 0126).
       - package: Modules
         product: PillarAuthLive
+      # What a mail's web view may load and run; the web view itself is still in this target.
+      - package: Modules
+        product: MailWeb
       - package: Modules
         product: MailFeature
       - package: Modules
@@ -289,9 +292,6 @@ targets:
     sources:
       - path: PillarMacTests/MailWeb
       - path: Pillar/Mail/MailWebView.swift
-      - path: Pillar/Mail/MailImages.swift
-      - path: Pillar/Mail/RemoteImages.swift
-      - path: Pillar/Mail/RemoteImageLoader.swift
       - path: PillarTests/Mail/MailWebViewTests.swift
       - path: Modules/Tests/MailFeatureTests/Shared
     dependencies:
@@ -299,6 +299,8 @@ targets:
         product: PillarStore
       - package: Modules
         product: PillarSync
+      - package: Modules
+        product: MailWeb
       - package: Modules
         product: MailFeature
       # Not embedded: scripts/test-mac points the run at the build folder's copy, as Xcode does for a test.

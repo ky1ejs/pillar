@@ -29,6 +29,7 @@ let package = Package(
         .library(name: "PillarService", targets: ["PillarService"]),
         .library(name: "PillarAuth", targets: ["PillarAuth"]),
         .library(name: "PillarAuthLive", targets: ["PillarAuthLive"]),
+        .library(name: "MailWeb", targets: ["MailWeb"]),
         .library(name: "MailFeature", targets: ["MailFeature"]),
         .library(name: "ComposeFeature", targets: ["ComposeFeature"]),
         .library(name: "PillarUI", targets: ["PillarUI"]),
@@ -98,6 +99,12 @@ let package = Package(
             dependencies: ["PillarAuth", .product(name: "GoogleSignIn", package: "GoogleSignIn-iOS")]),
         // The SDK's constants and the Keychain queries as values: no test calls the SDK or the Keychain.
         .testTarget(name: "PillarAuthLiveTests", dependencies: ["PillarAuthLive", "PillarAuth"]),
+
+        // What a mail's web view may load and run: the policy, the rule list and the scripts it is given, which of its remote
+        // images load, and what answers for its images. The web view itself is still in the iPhone app (PILLAR-272).
+        .target(name: "MailWeb", dependencies: ["PillarStore", "PillarSync"], swiftSettings: extensionSafe),
+        // With no page: the app's own tests load mails in WebKit, on the iPhone's (decision 0166).
+        .testTarget(name: "MailWebTests", dependencies: ["MailWeb", "PillarStore", "PillarSync"]),
 
         // The models behind the inbox, a thread, search and snoozed mail, and the views both apps show as they are: a
         // conversation's row, a search's results and a conversation's menu. No other feature: compose reaches the mail

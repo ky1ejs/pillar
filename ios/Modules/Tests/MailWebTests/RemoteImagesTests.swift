@@ -1,7 +1,7 @@
 import Foundation
 import PillarSync
 import Testing
-@testable import Pillar
+@testable import MailWeb
 
 /// FR-25: which of a mail's remote image references load, judged from the facts the check reads from WebKit's DOM
 /// (`RemoteImages.decide`). `MailWebViewTests` runs the check itself in a real web view. `PillarSyncTests` has the tests
@@ -117,9 +117,4 @@ struct RemoteImagesTests {
         ])
         #expect(RemoteImages.references(from: ["done": true]).isEmpty)
     }
-}
-
-extension TrackerHosts {
-    /// A list of these hosts, read as the file is.
-    init(_ hosts: [String]) { self.init(text: hosts.joined(separator: "\n")) }
 }

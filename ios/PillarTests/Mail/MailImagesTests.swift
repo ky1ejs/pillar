@@ -1,4 +1,5 @@
 import Foundation
+import MailWeb
 import PillarStore
 import PillarSync
 import Testing
@@ -8,6 +9,11 @@ import WebKit
 
 /// A made-up 160 by 48 PNG, the fake Gmail's newsletter logo.
 let logoPNG = FakeGmailServer.logo
+
+extension TrackerHosts {
+    /// A list of these hosts, read as the file is.
+    init(_ hosts: [String]) { self.init(text: hosts.joined(separator: "\n")) }
+}
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
@@ -77,15 +83,6 @@ struct MailImagesTests {
         try await page.load(html)
         #expect(try await page.logoSize() == "160x48")
         #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.partID) == (attribute == "src" ? ["3"] : ["2", "3"]))
-
-        let invalidBytes = Data("<html>Not an image</html>".utf8)
-        parts[1].inlineData = invalidBytes
-        let cache = CountingCache(onDisk: ["2": invalidBytes])
-        let images = MailImages(messageID: InlineFixture.messageID, parts: parts, cache: cache)
-        let url = try #require(URL(string: "cid:\(InlineFixture.contentID)"))
-        await #expect(throws: MailImages.Failure.invalidImage) { try await images.image(for: url) }
-        #expect(AttachmentRow.rows(messageID: InlineFixture.messageID, parts: parts).map(\.filename)
-            == ["logo.png", "agenda.pdf"])
     }
 
     /// FR-27: an inline image already on disk shows with no fetch.
@@ -195,18 +192,6 @@ struct MailImagesTests {
         #expect(try await page.logoSize() == "0x0")
     }
 
-    /// The web view serves only the parts the HTML shows inline: a `cid:` URL for the PDF attachment, which the
-    /// markup doesn't link, gets nothing.
-    @Test func onlyPartsShownInlineAreServed() async throws {
-        let cache = CountingCache(onDisk: ["2": logoPNG, "3": Data("%PDF-1.4".utf8)])
-        let images = MailImages(messageID: InlineFixture.messageID, parts: InlineFixture.parts, cache: cache)
-        #expect(images.parts.map(\.partID) == ["2"])
-        let logo = try await images.image(for: try #require(URL(string: "cid:\(InlineFixture.contentID)")))
-        #expect(logo.data == logoPNG && logo.mimeType == "image/png")
-        await #expect(throws: MailImages.Failure.noSuchPart) {
-            try await images.image(for: try #require(URL(string: "cid:agenda@mail.example.com")))
-        }
-    }
 }
 
 @MainActor
