@@ -61,10 +61,10 @@ struct MailView: View {
                 InboxRow(thread: thread)
                     .redactedMail()
                     .padding(.vertical, 4)
-                    .swipeActions(edge: .trailing) {
+                    .swipeActions(edge: .leading) {
                         TriageButton(command: .archive, triage: triage, ids: [thread.id]).tint(Theme.tintFill)
                     }
-                    .swipeActions(edge: .leading) {
+                    .swipeActions(edge: .trailing) {
                         TriageButton(command: .trash, triage: triage, ids: [thread.id]).tint(Theme.error)
                     }
             }
@@ -75,7 +75,7 @@ struct MailView: View {
                 ForEach(InboxTriage.Command.allCases, id: \.self) { TriageButton(command: $0, triage: triage, ids: ids) }
             }
         }
-        .onDeleteCommand(perform: triage.canPerform(on: triage.selection) ? { triage.perform(.trash, on: triage.selection) } : nil)
+        .onDeleteCommand(perform: triage.canPerform(on: triage.selection) ? { triage.perform(.trash, on: triage.threads(triage.selection)) } : nil)
         .onChange(of: mail.threads) { triage.threadsChanged() }
         .overlay { InboxPlaceholder(mail: mail, onGrantAccess: grantGmailAccess) }
         .parkedEditsNote(mail: mail, accountID: auth.mailAccountID) { await mail.refresh() }
@@ -90,6 +90,13 @@ struct MailView: View {
         .focusedSceneValue(\.inboxTriage, triage)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
             triage.isBehind = ($0.object as? NSWindow)?.identifier?.rawValue != "main"
+        }
+        // Hidden or minimised, with no other window to take over.
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)
+                .merge(with: NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification))
+        ) {
+            if ($0.object as? NSWindow)?.identifier?.rawValue == "main" { triage.isBehind = true }
         }
         .alert(
             triage.failure ?? "", isPresented: Binding { triage.failure != nil } set: { if !$0 { triage.failure = nil } }

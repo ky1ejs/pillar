@@ -117,7 +117,7 @@ struct SyncEngineTests {
         try await engine.sync()
         // The account's own reply in t1 was never unread.
         for (edit, ids, unread) in [
-            (BulkMailboxEdit.markRead, ["m1", "m2"], false), (.markUnread, ["m1", "m1b", "m2"], true),
+            (BulkMailboxEdit.markRead(messageIDs: ["m1", "m1b", "m2"]), ["m1", "m2"], false), (.markUnread, ["m1", "m1b", "m2"], true),
         ] as [(BulkMailboxEdit, Set<String>, Bool)] {
             gmail.clearCalls()
             try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: edit)

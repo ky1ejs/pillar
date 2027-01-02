@@ -131,6 +131,18 @@ extension MacRootTests {
         let off = ["no Mark as Read", "no Archive", "no Move to Trash"]
         try await shows(off)
 
+        // Left open while the conversation is marked read, it still marks read.
+        list.selectRowIndexes([0], byExtendingSelection: false)
+        try await shows(["Mark as Read", "Archive", "Move to Trash"])
+        try await eventually { window.pressInToolbar("Mark as Read") }
+        try await eventually { window.toolbar.contains { $0 == ("Mark as Unread", true) } }
+        menu.performActionForItem(at: 0)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(window.toolbar.contains { $0 == ("Mark as Unread", true) })
+        // The shortcut goes by what is there now, though the menu still says Mark as Read.
+        try await window.press(32, [.maskCommand, .maskShift])
+        try await eventually { window.toolbar.contains { $0 == ("Mark as Read", true) } }
+
         // Mark as Unread, Shift-Command-U.
         list.selectRowIndexes([1], byExtendingSelection: false)
         try await shows(["Mark as Unread", "Archive", "Move to Trash"])
@@ -152,11 +164,23 @@ extension MacRootTests {
         try await shows(off)
         _ = try NSApp.mainMenu?.performKeyEquivalent(with: keyDown(51, .maskCommand))
         front.window = opened
+        try await shows(["Mark as Unread", "Archive", "Move to Trash"])
 
-        // Move to Trash, Command-Delete.
+        // Nor with the window hidden or minimised, and no other in front.
+        front.window = nil
+        try await shows(off)
+        front.window = opened
+        try await shows(["Mark as Unread", "Archive", "Move to Trash"])
+        opened.miniaturize(nil)
+        try await shows(off)
+        _ = try NSApp.mainMenu?.performKeyEquivalent(with: keyDown(51, .maskCommand))
+        opened.deminiaturize(nil)
+        front.window = opened
+
+        // Move to Trash, Command-Delete. Held down, it leaves the next conversation alone.
         try await shows(["Mark as Unread", "Archive", "Move to Trash"])
         #expect(list.numberOfRows == 2)
-        #expect(try NSApp.mainMenu?.performKeyEquivalent(with: keyDown(51, .maskCommand)) == true)
+        try await window.press(51, .maskCommand, repeats: 4)
         try await eventually { list.numberOfRows == 1 && list.selectedRowIndexes == [0] }
 
         try await eventually { FakeGmailServer.editedLabels.count == 5 }
@@ -174,10 +198,10 @@ extension MacRootTests {
 /// the focus to whoever uses the Mac, and the menus act only on the window in front.
 @MainActor
 private final class InFront {
-    var window: NSWindow {
+    var window: NSWindow? {
         didSet {
-            oldValue.resignKey()
-            window.becomeKey()
+            oldValue?.resignKey()
+            window?.becomeKey()
         }
     }
     private var replaced: [(method: Method, was: IMP)] = []
@@ -196,7 +220,7 @@ private final class InFront {
 
     func end() {
         for (method, was) in replaced { method_setImplementation(method, was) }
-        window.resignKey()
+        window?.resignKey()
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
     }
 

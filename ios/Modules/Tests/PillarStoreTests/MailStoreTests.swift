@@ -873,7 +873,9 @@ struct ArchiveOutboxTests {
         func queued() throws -> [[String]] { try store.pendingArchives(accountID: "fixture").map(\.messageIDs) }
         func unreadThreads() throws -> Set<String> { Set(try store.threadRows(ids: ["a", "b", "c", "d"]).filter(\.isUnread).map(\.id)) }
 
-        #expect(try store.queueBulkEdit(threadIDs: ["a", "b", "c"], accountID: "fixture", edit: .markRead).count == 2)
+        // A reply that the user hasn't seen stays unread.
+        #expect(try store.queueBulkEdit(threadIDs: ["d"], accountID: "fixture", edit: .markRead(messageIDs: ["d0"])).isEmpty)
+        #expect(try store.queueBulkEdit(threadIDs: ["a", "b", "c"], accountID: "fixture", edit: .markRead(messageIDs: ["a2", "b1"])).count == 2)
         #expect(try queued() == [["a2"], ["b1"]])
         let edits = try store.pendingArchives(accountID: "fixture")
         #expect(edits.allSatisfy { $0.labelID == Label.unreadID && !$0.addsLabel && $0.bulkActionID != nil })

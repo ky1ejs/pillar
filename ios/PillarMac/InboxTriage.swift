@@ -32,8 +32,8 @@ final class InboxTriage {
     var selection: Set<InboxThread.ID> = []
     /// What the alert says of an action that couldn't be queued, while it shows.
     var failure: String?
-    /// Whether another of the app's windows, such as Settings, is in front of the inbox's. The Message menu then does nothing:
-    /// Command-Delete in Settings mustn't trash mail, and in tests SwiftUI went on giving the menu this inbox there.
+    /// Whether the inbox's window isn't in front: another is, such as Settings, or it is hidden or minimised. The Message menu
+    /// then does nothing: Command-Delete in Settings mustn't trash mail, and in tests SwiftUI went on giving the menu this inbox.
     var isBehind = false
     /// The conversations whose archive or trash is being queued: still in the list, and no longer there to act on.
     private var leaving: Set<InboxThread.ID> = []
@@ -46,7 +46,7 @@ final class InboxTriage {
     }
 
     /// The conversations an action on `ids` acts on. None while there is no account to act for.
-    private func threads(_ ids: Set<InboxThread.ID>) -> [InboxThread] {
+    func threads(_ ids: Set<InboxThread.ID>) -> [InboxThread] {
         guard auth.mailAccountID != nil else { return [] }
         return mail.threads.filter { ids.contains($0.id) && !leaving.contains($0.id) }
     }
@@ -60,12 +60,14 @@ final class InboxTriage {
     }
 
     /// Queues the action. Archive and Move to Trash move the selection on at once, so a second press of the key acts on the
-    /// next conversation, and give it back if the action can't be queued.
-    func perform(_ command: Command, on ids: Set<InboxThread.ID>) {
-        let threads = threads(ids)
+    /// next conversation, and give it back if the action can't be queued. `shown` is the conversations as the person saw them:
+    /// it decides which way `.toggleRead` goes. A key held down acts once.
+    func perform(_ command: Command, on shown: [InboxThread]) {
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        let threads = shown.filter { !leaving.contains($0.id) }
         guard let accountID = auth.mailAccountID, !threads.isEmpty else { return }
         let actions = ThreadTriageActions(auth: auth, mail: mail, accountID: accountID)
-        let marksUnread = marksUnread(ids)
+        let marksUnread = !threads.contains(where: \.isUnread)
         let acted = Set(threads.map(\.id))
         let before = selection
         if command != .toggleRead {
@@ -85,7 +87,9 @@ final class InboxTriage {
                     try await actions.markRead(threads[0].id, messageIDs: threads[0].visibleMessageIDs)
                 case (.archive, _): try await actions.apply(.archive, to: acted)
                 case (.trash, _): try await actions.apply(.trash, to: acted)
-                case (.toggleRead, _): try await actions.apply(marksUnread ? .markUnread : .markRead, to: acted)
+                case (.toggleRead, _):
+                    let seen = Set(threads.flatMap(\.visibleMessageIDs))
+                    try await actions.apply(marksUnread ? .markUnread : .markRead(messageIDs: seen), to: acted)
                 }
             } catch {
                 if selection == after { selection = before }
@@ -124,12 +128,16 @@ struct TriageButton: View {
 
     var body: some View {
         let ids = ids ?? triage?.selection ?? []
+        let threads = triage?.threads(ids) ?? []
         let marksUnread = triage?.marksUnread(ids) ?? false
         Button(command.title(marksUnread: marksUnread), systemImage: command.icon(marksUnread: marksUnread)) {
-            // What is selected at the press: a menu is drawn a moment after the selection changes.
-            if let triage { triage.perform(command, on: self.ids ?? triage.selection) }
+            guard let triage else { return }
+            // A menu can stay open through a sync: it does what it said as it opened. Only a selection that has changed since
+            // is read again, for a shortcut of a menu that isn't open and was drawn for an earlier one.
+            let acted = self.ids ?? triage.selection
+            triage.perform(command, on: acted == ids ? threads : triage.threads(acted))
         }
-        .disabled(triage?.canPerform(on: ids) != true)
+        .disabled(threads.isEmpty)
     }
 }
 

@@ -105,7 +105,7 @@ extension MacRootTests {
     }
 
     /// The swipes act on their own row, whatever is selected.
-    @Test(arguments: [(NSTableView.RowActionEdge.trailing, "Archive"), (.leading, "Move to Trash")])
+    @Test(arguments: [(NSTableView.RowActionEdge.leading, "Archive"), (.trailing, "Move to Trash")])
     func aSwipeActsOnItsRow(edge: NSTableView.RowActionEdge, title: String) async throws {
         defer { cleanUp() }
         let root = launch("signed-in")
@@ -139,10 +139,58 @@ extension MacRootTests {
         try await delivered(root)
     }
 
+    /// A menu left open does what it says to the conversations it was opened on, whatever a sync did to them meanwhile.
+    @Test func aContextMenuLeftOpenDoesWhatItSays() async throws {
+        defer { cleanUp() }
+        let root = launch("signed-in")
+        let (window, list) = try await inbox(root, selecting: [0, 1, 3])
+        defer { window.close() }
+        try await eventually { window.toolbar.allSatisfy(\.isEnabled) }
+        let menu = try #require(try contextMenu(of: list, row: 0))
+        #expect(menu.items.map(\.title) == ["Archive", "Move to Trash", "Mark as Read"])
+        let account = try #require(root.session.auth.mailAccountID)
+        try await root.mail.syncer.markRead(threadID: "t-lunch", accountID: account, messageIDs: ["m-lunch-1", "m-lunch-2"])
+        try await root.mail.syncer.archive(threadID: "t-garden", accountID: account)
+        try await eventually { root.mail.threads.filter(\.isUnread).map(\.id) == ["t-receipt"] && list.numberOfRows == 4 }
+
+        menu.performActionForItem(at: 2)
+        menu.performActionForItem(at: 1)
+        try await eventually { root.mail.threads.map(\.id) == ["t-news", "t-receipt"] }
+        try await delivered(root)
+        let labels = FakeGmailServer.editedLabels
+        #expect(labels.keys.sorted() == ["m-alias-1", "m-garden-1", "m-lunch-1", "m-lunch-2"])
+        #expect(labels.values.allSatisfy { $0.contains(Label.trashID) && !$0.contains(Label.unreadID) })
+    }
+
+    /// Marking read leaves a reply that the list hasn't shown yet unread, for one conversation as for several.
+    @Test(arguments: [["t-lunch"], ["t-lunch", "t-receipt"]] as [Set<String>])
+    func markingReadLeavesALaterReply(selection: Set<String>) async throws {
+        defer { cleanUp() }
+        let root = launch("signed-in")
+        await root.session.auth.start()
+        await root.mail.refresh()
+        try await eventually { root.mail.threads.count == Self.fixture.count }
+        let triage = InboxTriage(auth: root.session.auth, mail: root.mail)
+        FakeGmailServer.serve(.offline)
+        try root.mail.store.apply(SyncBatch(messages: [Message(
+            id: "m-new", threadID: "t-lunch", internalDate: .now, labelIDs: [Label.inboxID, Label.unreadID], snippet: "",
+            headers: MessageHeaders(subject: "Lunch", from: EmailAddress(address: "ada@example.com")))]))
+
+        triage.perform(.toggleRead, on: triage.threads(selection))
+
+        let account = try #require(root.session.auth.mailAccountID)
+        func queued() throws -> [String] { try root.mail.store.pendingArchives(accountID: account).flatMap(\.messageIDs).sorted() }
+        try await eventually { try !queued().isEmpty }
+        #expect(try queued() == (selection.count == 1 ? ["m-lunch-2"] : ["m-lunch-2", "m-receipt-1"]))
+        #expect(try root.mail.store.threadRows(ids: Array(selection)).filter(\.isUnread).map(\.id) == ["t-lunch"])
+        // Nothing of this launch's reaches the next test's fake Gmail.
+        await root.mail.syncer.cancel()
+    }
+
     // MARK: The selection
 
     /// The Delete key trashes what is selected, and the selection moves to the conversation below, or above from the last one.
-    /// The list keeps the focus, so the key can be pressed again.
+    /// The list keeps the focus, so the key can be pressed again. Held down, it trashes nothing more.
     @Test(arguments: [
         ([0], "t-alias"), ([2], "t-garden"), ([4], "t-garden"), ([0, 2], "t-garden"), ([1, 4], "t-garden"),
         ([2, 3, 4], "t-alias"), ([0, 1, 2, 3, 4], nil),
@@ -154,7 +202,7 @@ extension MacRootTests {
         defer { window.close() }
         try await eventually { window.toolbar.allSatisfy(\.isEnabled) && !window.text.contains("No Conversation Selected") }
 
-        window.window.sendEvent(try keyDown(51))
+        try await window.press(51, repeats: 4)
 
         let left = Self.fixture.enumerated().filter { !rows.contains($0.offset) }.map(\.element)
         try await eventually { root.mail.threads.map(\.id) == left && list.numberOfRows == left.count }
@@ -193,9 +241,9 @@ extension MacRootTests {
         let triage = InboxTriage(auth: root.session.auth, mail: root.mail)
         triage.selection = ["t-garden"]
 
-        triage.perform(.archive, on: triage.selection)
+        triage.perform(.archive, on: triage.threads(triage.selection))
         #expect(triage.selection == ["t-receipt"])
-        triage.perform(.archive, on: triage.selection)
+        triage.perform(.archive, on: triage.threads(triage.selection))
         #expect(triage.selection == ["t-news"])
         // What is leaving can't be acted on again.
         #expect(!triage.canPerform(on: ["t-garden", "t-receipt"]))
@@ -288,7 +336,7 @@ extension MacRootTests {
             (["t-lunch"], "Conversation Couldn't Be Updated"), (["t-lunch", "t-news"], "Conversations Couldn't Be Updated"),
         ] as [(Set<String>, String)] {
             triage.selection = selection
-            triage.perform(.archive, on: selection)
+            triage.perform(.archive, on: triage.threads(selection))
             #expect(triage.selection != selection)
 
             try await eventually { triage.failure == title }

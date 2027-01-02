@@ -459,8 +459,10 @@ public struct ThreadMessage: Sendable, Hashable, Identifiable {
 public enum BulkMailboxEdit: Equatable, Sendable {
     case archive
     case trash
-    /// Takes `UNREAD` off every shown message that has it, or puts it on every one that hasn't.
-    case markRead, markUnread
+    /// Takes `UNREAD` off those of `messageIDs` that have it: a reply stored since the user saw the list stays unread.
+    case markRead(messageIDs: Set<String>)
+    /// Puts `UNREAD` on every shown message that hasn't it.
+    case markUnread
     case label(id: String, add: Bool)
 }
 

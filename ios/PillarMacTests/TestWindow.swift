@@ -17,9 +17,10 @@ func eventually(
 /// The press of a key by its code, which a keyboard sends: 36 is Return, 51 Delete, 0 A and 32 U. The system gives it the
 /// characters a real press has.
 @MainActor
-func keyDown(_ code: CGKeyCode, _ flags: CGEventFlags = []) throws -> NSEvent {
+func keyDown(_ code: CGKeyCode, _ flags: CGEventFlags = [], isARepeat: Bool = false) throws -> NSEvent {
     let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
     event.flags = flags
+    event.setIntegerValueField(.keyboardEventAutorepeat, value: isARepeat ? 1 : 0)
     return try #require(NSEvent(cgEvent: event))
 }
 
@@ -107,6 +108,24 @@ final class TestWindow {
         let press = NSSelectorFromString("accessibilityPerformPress")
         guard let button, button.responds(to: press) else { return false }
         return button.perform(press) != nil
+    }
+
+    /// Presses a key as a keyboard does, through the app's queue of events: down, `repeats` more times while it is held, and up.
+    func press(_ code: CGKeyCode, _ flags: CGEventFlags = [], repeats: Int = 0) async throws {
+        // The app gives a window its plain keys only while it is really in front, so this does.
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [window] event in
+            guard !event.modifierFlags.contains(.command) else { return event }
+            window.sendEvent(event)
+            return nil
+        }
+        defer { monitor.map(NSEvent.removeMonitor) }
+        for time in 0...repeats {
+            NSApp.postEvent(try keyDown(code, flags, isARepeat: time > 0), atStart: false)
+            try await Task.sleep(for: .milliseconds(33))
+        }
+        let up = try #require(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false))
+        NSApp.postEvent(try #require(NSEvent(cgEvent: up)), atStart: false)
+        try await Task.sleep(for: .milliseconds(33))
     }
 
     func resize(to size: CGSize) {
