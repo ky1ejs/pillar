@@ -562,6 +562,9 @@ report_where() {
 # which ends the wait on the test run at once, as INT and TERM do. GitHub keeps no log of a job its limit cuts off.
 time_limit_reached() {
   trap '' USR1
+  # The watcher that sent the signal is ending, and bash on Linux can wait for it forever from inside this trap, even
+  # once it has gone (PILLAR-411), so nothing waits for it.
+  LIMIT_PID=""
   local start="" name=""
   read -r start name <"$PHASE_FILE" 2>/dev/null || true
   echo "it reached its time limit of $TIME_LIMIT s (PILLAR_TEST_IOS_TIME_LIMIT) in the phase \"${name:-?}\"$(running_test_text)" >"$STOP_REASON"
