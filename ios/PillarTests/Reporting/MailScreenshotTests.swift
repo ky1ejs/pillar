@@ -3,6 +3,7 @@ import ComposeFeature
 import Foundation
 import MailFeature
 import Observation
+import PillarAuth
 import PillarAvatars
 import PillarContacts
 import PillarStore
@@ -134,7 +135,8 @@ struct MailScreenshotTests {
         #expect(try await screen.capture(until: { $0.longestBlackRun > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
 
         cover.showsSheet = true
-        #expect(try await screen.capture(until: { $0.longestBlackRun < 0.25 }).longestBlackRun < 0.25, "The sheet is black once up")
+        // Only the strip above the sheet still has wide runs of black.
+        #expect(try await screen.capture(until: { $0.blackRows < 0.15 }).blackRows < 0.15, "The sheet is black once up")
 
         cover.showsSheet = false
         // A tenth of a second into the dismissal, as before decision 0176: the capture is of the sheet on its way.
@@ -643,10 +645,10 @@ extension MailScreenshotTests {
         }
     }
 
-    /// Everything the attachment can draw is black, to the sheet's edges, the strip at the home indicator included, and
-    /// nothing outside the sheet is.
+    /// Everything the attachment can draw is black, to the sheet's edges, the strip at the home indicator included. So is
+    /// what shows around the sheet, which leaves only the rim between the two.
     @Test(arguments: FullPage.allCases)
-    func aPreviewIsBlackToTheSheetsEdgesAndNoFurther(page: FullPage) async throws {
+    func aPreviewIsBlackToTheSheetsEdgesAndSoIsAllAroundIt(page: FullPage) async throws {
         let marks = Marks()
         let leaving = try Leaving(.preview(page))
         let screen = try Screen(leaving.host(marks))
@@ -665,8 +667,7 @@ extension MailScreenshotTests {
         Attachment.record(shot.data, named: "\(page)-preview-capture.png")
         #expect(shot.count(of: .page) == 0, "The page shows in the shot")
         #expect(shot.share(of: .black, in: frame) > 0.999, "Not all of the sheet is black, at \(frame)")
-        let outside = shot.count(of: .black) - shot.count(of: .black, in: frame)
-        #expect(Double(outside) < 0.01 * Double(shot.pixelCount), "Black past the sheet: \(outside) px")
+        #expect(shot.share(of: .black) > 0.999, "Not all around the sheet is black")
     }
 
     /// A screen of mail sliding away is black until it has gone. Bugger's own mark went at once to where the animation
@@ -690,9 +691,7 @@ extension MailScreenshotTests {
             // A twentieth of a sheet's speed, so the shots are of it on its way however slow the simulator is.
             screen.window.layer.speed = 0.05
             leaving.leave()
-            let deadline = ContinuousClock.now + .seconds(10)
-            while !screen.isMoving, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(screen.isMoving, "The screen didn't start to leave")
+            try await screen.startsToMove()
             var shown: [Int] = []
             for _ in 0..<3 {
                 let shot = try await screen.shot { _ in true }
@@ -761,6 +760,153 @@ extension MailScreenshotTests {
         screen.window.layer.speed = 1
         let gone = try await screen.shot { $0.count(of: .black) == 0 }
         #expect(gone.count(of: .black) == 0, "The black stays once the view has gone")
+    }
+}
+
+/// Mail around a sheet (PILLAR-403): a sheet hides only the mail behind it. Above it on an iPhone, beside it on an open
+/// iPhone Duo and past its rounded corners the mail still shows, dimmed.
+extension MailScreenshotTests {
+    /// The sheets the app puts over mail.
+    enum AppSheet: CaseIterable { case settings, compose, snoozePicker, attachmentPreview }
+
+    /// No pixel that the mail can draw is in the shot, at rest and as the sheet slides in and out, and the sheet is as it
+    /// was without the black.
+    @Test(arguments: AppSheet.allCases)
+    func theMailAroundASheetIsBlackAndTheSheetIsNot(kind: AppSheet) async throws {
+        let marks = Marks(), paper = Paper()
+        let file = FileManager.default.temporaryDirectory.appending(path: "Sheet-\(UUID().uuidString).txt")
+        try Data("Lunch".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let mail = MailModel(store: try Fixture.store(), syncer: ScriptedSyncer())
+        let screen = try Screen(PaperHost(paper: paper) { Self.sheet(kind, over: mail, file: file) }
+            .preferredColorScheme(.light)
+            .transformEnvironment(\.mailRedactor) { if !marks.areInstalled { $0 = nil } })
+        defer { screen.close() }
+
+        paper.showsSheet = true
+        let sheet = try await screen.sheetAtRest()
+        // Compose's cursor blinks, which would count as a change below.
+        screen.window.endEditing(true)
+        let seen = try await screen.shot { $0.count(of: .page) > 1_000 }
+        Attachment.record(seen.data, named: "\(kind)-over-mail-unmarked-capture.png")
+        #expect(seen.count(of: .page) > 1_000, "No mail shows around the sheet, so this can't tell it black")
+
+        marks.areInstalled = true
+        // The sheet's own mail, too, is black from here on: compose's fields and the attachment.
+        let shot = try await screen.shot { $0.count(of: .page) == 0 }
+        Attachment.record(shot.data, named: "\(kind)-over-mail-capture.png")
+        #expect(shot.count(of: .page) == 0, "\(shot.count(of: .page)) px of the mail in the shot")
+        if kind == .settings || kind == .snoozePicker {
+            // Most of this is what shows past the corners. Away from the corners and the rim, nothing is.
+            let painted = shot.share(of: .black, in: sheet) - seen.share(of: .black, in: sheet)
+            #expect(painted < 0.02, "\(painted) of the sheet is painted black")
+            let inside = sheet.insetBy(dx: 24, dy: 24)
+            #expect(shot.count(of: .black, in: inside) == seen.count(of: .black, in: inside), "Black inside the sheet")
+        }
+        // The faintest trace of the mail, such as in a shadow or at an edge, changes with its colour.
+        paper.isGreen = true
+        // Nothing should change, so there is nothing to wait for but time.
+        try await Task.sleep(for: .milliseconds(500))
+        let traces = shot.differences(from: try await screen.shot { _ in true })
+        #expect(traces.isEmpty, "\(traces.count) px follow the mail's colour, the first at \(traces.prefix(8))")
+        paper.isGreen = false
+
+        for shows in [false, true] {
+            // A twentieth of a sheet's speed, so the shots are of it on its way however slow the simulator is.
+            screen.window.layer.speed = 0.05
+            paper.showsSheet = shows
+            try await screen.startsToMove()
+            for _ in 0..<3 {
+                let moving = try await screen.shot { _ in true }.count(of: .page)
+                #expect(moving == 0, "\(moving) px of the mail as the sheet slides \(shows ? "in" : "out")")
+            }
+            #expect(screen.isMoving, "The sheet had stopped before the shots")
+            screen.window.layer.speed = 1
+            try await screen.comesToRest()
+        }
+    }
+
+    @ViewBuilder
+    private static func sheet(_ kind: AppSheet, over mail: MailModel, file: URL) -> some View {
+        switch kind {
+        case .settings:
+            SettingsView(auth: AuthModel(
+                setup: .notConfigured(.missing(setting: AppConfig.Setting.clientID)), secrets: InMemorySecretStore(),
+                onSignOut: {}))
+        case .compose: ComposeView(model: ComposeOpener(mail: mail).compose(nil)) {}
+        case .snoozePicker: SnoozeTimePicker(returnAt: nil) { _ in }
+        case .attachmentPreview: QuickLookPreview(url: file) {}.redactedMail().ignoresSafeArea()
+        }
+    }
+
+    /// A finger can move a sheet that refuses to be dismissed, such as compose with a draft, and UIKit tells it nothing.
+    /// The shot can hold an older frame than the sheet's place, so the whole window is black until the finger lets go.
+    @Test func theWindowIsBlackWhileAFingerHoldsTheSheet() async throws {
+        let paper = Paper()
+        let screen = try Screen(PaperHost(paper: paper) { Color.white })
+        defer { screen.close() }
+        paper.showsSheet = true
+        let sheet = try await screen.sheetAtRest()
+        let still = try await screen.shot { $0.share(of: .black, in: sheet) < 0.02 }
+        #expect(still.share(of: .black, in: sheet) < 0.02, "The sheet is black at rest")
+
+        // By the sheet itself, and by what is in it, as a list at its top does.
+        let presented = try #require(screen.window.rootViewController?.presentedViewController)
+        let panel = try #require(presented.presentationController?.presentedView)
+        #expect(panel.gestureRecognizers?.contains { $0 is UIPanGestureRecognizer } == true, "The sheet's own drag isn't here")
+        for view in [panel, try #require(presented.view)] {
+            let finger = Finger()
+            view.addGestureRecognizer(finger)
+            #expect(try await screen.shot { _ in true }.share(of: .black) == 1, "The mail isn't black under a finger")
+
+            finger.isDown = false
+            #expect(try await screen.shot { _ in true }.share(of: .black, in: sheet) < 0.02, "The black stays after the finger")
+        }
+    }
+
+    private final class Finger: UIPanGestureRecognizer {
+        var isDown = true
+        override var state: UIGestureRecognizer.State {
+            get { isDown ? .changed : .possible }
+            set {}
+        }
+    }
+
+    /// A second sheet pushes the first one back and makes it narrower. Around both, the mail is black, and the one on
+    /// top shows.
+    @Test func theMailAroundASheetOverASheetIsBlack() async throws {
+        let paper = Paper(), second = Paper()
+        let screen = try Screen(PaperHost(paper: paper) { PaperHost(paper: second) { Color.white } })
+        defer { screen.close() }
+        paper.showsSheet = true
+        _ = try await screen.sheetAtRest()
+        second.showsSheet = true
+        let sheet = try await screen.sheetAtRest()
+        let shot = try await screen.shot { $0.share(of: .black, in: sheet) < 0.02 }
+        Attachment.record(shot.data, named: "two-sheets-over-mail-capture.png")
+        #expect(shot.count(of: .page) == 0, "\(shot.count(of: .page)) px of the mail in the shot")
+        #expect(shot.share(of: .black, in: sheet) < 0.02, "The sheet on top is black")
+    }
+}
+
+/// Mail as large as the window, in the page's colour or in green, and whether a sheet is over it.
+@MainActor
+@Observable
+private final class Paper {
+    var isGreen = false
+    var showsSheet = false
+    var isCovered = false
+}
+
+/// Settings' wiring in `MainView`, over `paper`.
+private struct PaperHost<Sheet: View>: View {
+    @Bindable var paper: Paper
+    @ViewBuilder let sheet: Sheet
+
+    var body: some View {
+        (paper.isGreen ? Color.green : TestIcon.color).redactedMail().ignoresSafeArea()
+            .environment(\.mailIsCovered, paper.isCovered)
+            .sheet(isPresented: $paper.showsSheet) { sheet.onSheetCovering { paper.isCovered = $0 } }
     }
 }
 
@@ -861,6 +1007,27 @@ private extension Screen {
         return window.rootViewController.map(moves) == true
     }
 
+    func startsToMove() async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !isMoving, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(isMoving, "The screen didn't start to move")
+    }
+
+    func comesToRest() async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while isMoving, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!isMoving, "The screen still moves")
+    }
+
+    /// Where the topmost sheet is once it has stopped.
+    func sheetAtRest() async throws -> CGRect {
+        try await startsToMove()
+        try await comesToRest()
+        var top = try #require(window.rootViewController?.presentedViewController)
+        while let next = top.presentedViewController { top = next }
+        return top.view.convert(top.view.bounds, to: window)
+    }
+
     /// As `capture(until:)`, but measured by colour and place.
     func shot(until accept: (Shot) -> Bool) async throws -> Shot {
         var last: Shot?
@@ -885,11 +1052,11 @@ private struct Shot {
     let data: Data
     /// The colour of each pixel, or nil for any other.
     private let colours: [Colour?]
+    /// Red, green, blue and alpha of each.
+    private let bytes: Data
     private let columns: Int
     private let rows: Int
     private let scale: CGFloat
-
-    var pixelCount: Int { columns * rows }
 
     /// `width` is the window's, in points.
     init(data: Data, width: CGFloat) throws {
@@ -901,6 +1068,7 @@ private struct Shot {
         context.draw(image, in: CGRect(x: 0, y: 0, width: columns, height: rows))
         let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         self.data = data
+        bytes = Data(bytes: pixels, count: columns * rows * 4)
         (self.columns, self.rows) = (columns, rows)
         scale = CGFloat(columns) / width
         colours = [Colour?](unsafeUninitializedCapacity: columns * rows) { buffer, count in
@@ -927,6 +1095,18 @@ private struct Shot {
             }
             return count
         }
+    }
+
+    /// Where the pixels are that aren't the same in `other`, by more than rounding, in points.
+    func differences(from other: Shot) -> [CGPoint] {
+        bytes.withUnsafeBytes { mine in
+            other.bytes.withUnsafeBytes { theirs in
+                (0..<min(mine.count, theirs.count) / 4).filter { pixel in
+                    (pixel * 4..<pixel * 4 + 3).contains { abs(Int(mine[$0]) - Int(theirs[$0])) > 2 }
+                }
+            }
+        }
+        .map { CGPoint(x: CGFloat($0 % columns) / scale, y: CGFloat($0 / columns) / scale) }
     }
 
     func share(of colour: Colour, in region: CGRect? = nil) -> Double {

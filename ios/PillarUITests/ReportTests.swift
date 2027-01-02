@@ -32,6 +32,8 @@ final class ReportTests: XCTestCase {
 
         let report = app.buttons["report-bug-button"]
         XCTAssertTrue(report.appears(within: 10), "Settings has no report button")
+        let screen = app.frame
+        let sheet = app.collectionViews.containing(.button, identifier: "report-bug-button").firstMatch.frame
         report.tap()
 
         // Bugger's report screen: a text box for the description, and Submit, which waits for text.
@@ -43,8 +45,8 @@ final class ReportTests: XCTestCase {
                       "The report screen has no tile to add photos")
         XCTAssertTrue(app.buttons["Start speech recording"].exists, "The report screen has no microphone button")
 
-        // The screenshot Bugger attached, full size in its annotation screen: Settings, which covered the inbox,
-        // with no black bar painted over it (mail is marked black only while it is the screen in view).
+        // The screenshot Bugger attached, full size in its annotation screen: Settings, which was over the inbox, with
+        // no black bar painted over it, and black above it, where the inbox still shows (decision 0193).
         // One snapshot of the screen, not a query per image: each `.frame` read of an element is a round trip to the app.
         let snapshot = try app.snapshot()
         let thumbnail = try XCTUnwrap(snapshot.thumbnailFrame(width: 120, height: 180),
@@ -52,10 +54,13 @@ final class ReportTests: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: thumbnail.midX, dy: thumbnail.midY)).tap()
         XCTAssertTrue(app.navigationBars["Annotate"].appears(within: 10), "The attached screenshot didn't open")
-        let shot = app.screenshot()
         screenshot(app, "report-attached-screenshot")
-        let run = try XCTUnwrap(BlackBars.longestRun(in: shot.image))
-        XCTAssertLessThan(run, 0.3, "The attached screenshot has a black bar \(run) of the screen wide")
+        let image = try XCTUnwrap(app.images.allElementsBoundByIndex.first { $0.frame.width > 200 })
+        let shot = try XCTUnwrap(image.screenshot().image.cgImage)
+        let run = try XCTUnwrap(BlackBars.longestRun(in: shot, inside: sheet, on: screen))
+        XCTAssertLessThan(run, 0.3, "The attached screenshot has a black bar \(run) of Settings wide")
+        let above = CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: sheet.minY - screen.minY)
+        XCTAssertGreaterThan(try blackCoverage(in: shot, of: above, on: screen), 0.98, "What shows above Settings isn't black")
         app.navigationBars["Annotate"].buttons["Cancel"].tap()
         XCTAssertTrue(text.appears(within: 10))
 
@@ -215,6 +220,15 @@ enum BlackBars {
     static func longestRun(in image: UIImage) -> Double? {
         guard let cgImage = image.cgImage else { return nil }
         return measure(cgImage)?.longestRun
+    }
+
+    /// The same for a sheet at `sheet` of `screen`, from `image` of the whole screen: without the sheet's rim and
+    /// corners, which are black with what shows around it (decision 0193).
+    static func longestRun(in image: CGImage, inside sheet: CGRect, on screen: CGRect) -> Double? {
+        let scale = CGFloat(image.width) / screen.width
+        let inside = sheet.intersection(screen).insetBy(dx: 24, dy: 24).offsetBy(dx: -screen.minX, dy: -screen.minY)
+        return image.cropping(to: inside.applying(CGAffineTransform(scaleX: scale, y: scale)))
+            .flatMap(measure)?.longestRun
     }
 
     /// The share of pixels Bugger covered in a crop of its report attachment.

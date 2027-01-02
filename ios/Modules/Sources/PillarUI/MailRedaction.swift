@@ -18,7 +18,8 @@ extension EnvironmentValues {
     /// in a window of its own, or one a UIKit controller hosts, doesn't, and needs its own `.environment`.
     @Entry public var mailRedactor: MailRedactor?
 
-    /// True while a sheet fully covers the mail views below it, such as Settings over the inbox.
+    /// True while a sheet is over the mail views below it, such as Settings over the inbox. What shows around the sheet
+    /// is the sheet's to paint (the iPhone app's `onSheetCovering`, decision 0193).
     @Entry public var mailIsCovered = false
 }
 

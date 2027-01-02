@@ -156,8 +156,10 @@ final class SnoozedTests: XCTestCase {
         more.tap()
         app.buttons["thread-snooze"].tap()
         XCTAssertTrue(app.buttons["snooze-save"].appears(within: 5))
-        let report = try reportScreenshot(app, named: "snooze-picker-report")
-        XCTAssertLessThan(try XCTUnwrap(BlackBars.longestRun(in: report)), 0.3)
+        let screen = app.frame
+        let picker = app.collectionViews.containing(.button, identifier: "snooze-tomorrow-morning").firstMatch.frame
+        let report = try XCTUnwrap(reportScreenshot(app, named: "snooze-picker-report").cgImage)
+        XCTAssertLessThan(try XCTUnwrap(BlackBars.longestRun(in: report, inside: picker, on: screen)), 0.3)
     }
 
     @MainActor

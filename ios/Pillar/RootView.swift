@@ -90,14 +90,14 @@ struct MainView: View {
     let composeOpener: ComposeOpener
     @Environment(\.scenePhase) private var scenePhase
     @State private var showsSettings = false
-    /// True only while Settings fully covers the mail, so a bug report's screenshot shows Settings unmarked.
+    /// True only while Settings is up over the mail, so a bug report's screenshot shows Settings unmarked.
     @State private var settingsCoversMail = false
     /// The compose sheet, while it is up.
     @State private var compose: ComposeModel?
     /// Whether the compose sheet is on screen. `compose` can be set while it waits for another sheet to go, and it then
     /// has no dismissal to wait for.
     @State private var composeIsUp = false
-    /// True only while the compose sheet fully covers the mail, as `settingsCoversMail` for Settings.
+    /// True only while the compose sheet is up over the mail, as `settingsCoversMail` for Settings.
     @State private var composeCoversMail = false
     /// What the kept-draft dialog's choices open. The buttons read it when tapped, so a `mailto:` link that arrives
     /// with the dialog up takes it over.
