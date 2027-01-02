@@ -14,12 +14,9 @@ struct MessageTextTests {
             run.link.map { (String(linked[run.range].characters), $0.absoluteString) }
         }
         #expect(links.map(\.0) == ["https://tasks.example.com/a/B-7", "www.example.com"])
-        // The Mac's detector gives a bare `www.` address https, the iPhone's http.
-        #if os(macOS)
-        #expect(links.map(\.1) == ["https://tasks.example.com/a/B-7", "https://www.example.com"])
-        #else
-        #expect(links.map(\.1) == ["https://tasks.example.com/a/B-7", "http://www.example.com"])
-        #endif
+        // The system's detector picks a bare `www.` address's scheme, by its version: http on macOS 27.0, https on 27.2.
+        #expect(links.first?.1 == "https://tasks.example.com/a/B-7")
+        #expect(["http://www.example.com", "https://www.example.com"].contains(links.last?.1))
         #expect(MessageText.linked("No links here.").runs.allSatisfy { $0.link == nil })
     }
 }

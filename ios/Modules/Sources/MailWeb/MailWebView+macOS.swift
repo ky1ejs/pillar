@@ -45,6 +45,8 @@ enum MailWebPlatform {
         // A mail's page is always light, as on the iPhone.
         webView.appearance = NSAppearance(named: .aqua)
         webView.underPageBackgroundColor = .white
+        // A force click on a link would load the sender's page in a popover, past `MailNavigation`.
+        webView.allowsLinkPreview = false
         return webView
     }
 
@@ -69,7 +71,17 @@ enum MailWebPlatform {
 private final class FullHeightWebView: WKWebView {
     private static let scrollKeys: [NSEvent.SpecialKey] = [.pageUp, .pageDown, .home, .end, .upArrow, .downArrow]
 
-    override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+    /// Whether the scroll under way began sideways.
+    private var isSideways = false
+
+    /// Sideways, the page has something to scroll: a wide table in a box of its own. A trackpad's gesture stays with the
+    /// side it began for, whatever its slant and through its momentum. Each turn of a mouse's wheel is its own: it has no phase.
+    override func scrollWheel(with event: NSEvent) {
+        if event.phase == .began || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
+            isSideways = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+        }
+        if isSideways { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+    }
 
     override func keyDown(with event: NSEvent) {
         // With a modifier, such as Shift, they extend the selection.

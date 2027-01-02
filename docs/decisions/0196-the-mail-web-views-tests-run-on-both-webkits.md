@@ -17,8 +17,9 @@
 **What differs on the Mac,** in `MailWebView+macOS.swift`:
 
 - **Scroll bars.** Where macOS always shows them, as with a mouse, the page's took 17 points of its width while the view was still shorter than its mail. A mail of 20 paragraphs was measured 1,229 points tall instead of 1,049, and the view stayed that tall. A style sheet of the page's own, which leaves the mail's markup alone, now turns them off. So the tests need no scroll bar setting of their own (0166, choice 5).
-- **Scrolling.** WebKit takes the wheel, and the keys that scroll, for a page that has nothing to scroll. The view passes them on to what is around it.
+- **Scrolling.** WebKit takes the wheel, and the keys that scroll, for a page that has nothing to scroll up or down. The view passes them on to what is around it. A scroll that began sideways stays with the page, through its slant and its momentum, since a wide table or code block is often in a box that scrolls by itself. A box that scrolls up and down doesn't take the wheel.
 - **The menu.** "Download Linked File" asked the sender's server for the file with the rule list in place, measured with a listener. It is taken out, with the items that do nothing in a mail: Reload, the two "in New Window" items, "Download Image" and "Copy Link with Highlight".
+- **A force click.** `allowsLinkPreview` is off, since a force click on a link asks Quick Look for a preview of the sender's page. WebKit then takes no force click at all, so one on a word no longer looks it up: the menu's Look Up does.
 
 **Measured,** on the Mac Studio's host, shared with other sessions and CI (load 20 to 40). `MailWebTests` ran ten times, five with overlay scroll bars and five with `AppleShowScrollBars` set to `Always`, as CI's VM has them by itself. All ten passed, 88 tests in 37.4 to 40.9 s, with no runtime warning. It had 30 tests, in under a second, before.
 

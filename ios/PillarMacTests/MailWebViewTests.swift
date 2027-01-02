@@ -107,7 +107,27 @@ struct MailWebViewTests {
         defer { NotificationCenter.default.removeObserver(token) }
         mail.rightMouseDown(with: try mouse(.rightMouseDown, at: CGPoint(x: 10, y: 8), in: mail))
         try await eventually { items != nil }
+        // A force click on one fetches its page too.
+        #expect(!mail.allowsLinkPreview)
         #expect(items == ["WKMenuItemIdentifierOpenLink", "WKMenuItemIdentifierCopyLink", "WKMenuItemIdentifierShareMenu"])
+    }
+
+    /// FR-27: a mail that keeps ending WebKit's process is loaded again three times, then shown as text. The page is told of
+    /// each end: no test signals a process on the Mac (0196).
+    @Test func aMailThatKeepsEndingTheProcessShowsAsText() async throws {
+        let thread = ThreadWindow(html: "<p>Hello</p>")
+        defer { thread.close() }
+        let mail = try await thread.mail()
+        try await eventually { thread.footers == 1 && !mail.isLoading }
+        for _ in 1...3 {
+            _ = try await run("document.body.id = 'old'", in: mail)
+            mail.navigationDelegate?.webViewWebContentProcessDidTerminate?(mail)
+            try await eventually { try await run("String(document.body?.id)", in: mail) == "" && !mail.isLoading }
+            #expect(mail.window != nil)
+        }
+        mail.navigationDelegate?.webViewWebContentProcessDidTerminate?(mail)
+        // The text has a footer of its own.
+        try await eventually { mail.window == nil && thread.footers == 2 }
     }
 
     /// Decision 0162 on the Mac: a mail opened again has the page it had, at its height at once.
