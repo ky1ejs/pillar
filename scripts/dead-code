@@ -62,7 +62,9 @@ fetch_periphery() {
     echo "ios: fetching Periphery $PERIPHERY_VERSION" >&2
     rm -rf "$dir"
     mkdir -p "$dir" || return 2
-    curl --fail --silent --show-error --location --retry 3 --output "$dir/periphery.zip" "$PERIPHERY_URL" ||
+    # Every try has a limit of its own and so has the lot (about 8 minutes at most), so a download that hangs ends the
+    # check instead of running on to the job's limit, which GitHub reports as cancelled with no log (PILLAR-394).
+    curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 180 --retry-max-time 300 --output "$dir/periphery.zip" "$PERIPHERY_URL" ||
       { rm -rf "$dir"; echo "ios: couldn't download Periphery $PERIPHERY_VERSION." >&2; return 2; }
     local actual
     actual=$(shasum -a 256 "$dir/periphery.zip" | awk '{print $1}')

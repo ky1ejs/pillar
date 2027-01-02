@@ -4,7 +4,8 @@
 # it doesn't know; then that its list of jobs matches
 # ci.yml's, and that the list check fails on a copy of ci.yml with a job added, a job left out of ci-complete's needs,
 # or ci-complete's `if` or `needs` in another form; and that scripts/test-ios --ui-only stops itself well before ci.yml's
-# ui-tests job reaches its own limit, so a hung UI run on main fails rather than ends as the cancel ci-complete accepts.
+# ui-tests job reaches its own limit, with the UI step last in the job, so a hung UI run on main fails rather than ends as the
+# cancel ci-complete accepts.
 #
 # Needs bash and jq. scripts/test-scripts runs it. Exits 1 on the first failed check.
 set -euo pipefail
@@ -200,10 +201,29 @@ ui_limit_check() {
   if grep -q 'PILLAR_TEST_IOS_TIME_LIMIT' "$1"; then
     echo "$1 sets PILLAR_TEST_IOS_TIME_LIMIT, which this check doesn't read"; return 1
   fi
+  # The line that applies the default limit, word for word: with another default or another variable, the limit asked
+  # for below wouldn't be the one the run uses (PILLAR-394).
   # shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
-  script_limit=$(sed -n 's/^\[ "\$UNIT" = 1 \] || DEFAULT_TIME_LIMIT=\([0-9][0-9]*\)$/\1/p' "$2")
-  [ -n "$script_limit" ] && [ "$script_limit" -gt 0 ] \
-    || { echo "$2 has no --ui-only time limit this check can read"; return 1; }
+  [ "$(grep -cxF 'TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-$DEFAULT_TIME_LIMIT}' "$2")" = 1 ] \
+    || { echo "$2 doesn't apply its limit with exactly one line 'TIME_LIMIT=\${PILLAR_TEST_IOS_TIME_LIMIT:-\$DEFAULT_TIME_LIMIT}'"; return 1; }
+  # And the only line that assigns TIME_LIMIT, in any form: a later one would change the limit the run uses after
+  # --print-time-limit has printed (PILLAR-394).
+  [ "$(grep -Ev '^[[:space:]]*#' "$2" | grep -cE '(^|[^A-Za-z0-9_])TIME_LIMIT(\+|:)?=')" = 1 ] \
+    || { echo "$2 assigns TIME_LIMIT on more than one line, or not at all: the limit must be assigned once"; return 1; }
+  # The step that runs the UI tests is the job's last, so nothing after it can hang past the script's own limit.
+  grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '
+    /^[^[:space:]]/ { injobs = ($0 ~ /^jobs:[[:space:]]*$/); inui = 0; next }
+    injobs && /^  [^[:space:]]/ { inui = ($0 ~ /^  ui-tests:[[:space:]]*$/); next }
+    inui && seen && /^      - / { later = 1 }
+    inui && /^[[:space:]]+run: scripts\/test-ios --ui-only[[:space:]]*$/ { seen = 1 }
+    END { exit later }' \
+    || { echo "ui-tests in $1 has a step after the one that runs 'scripts/test-ios --ui-only': a hang there would end cancelled, which ci-complete accepts on main"; return 1; }
+  # What the script says its mode's limit is, from its own mode table, not from a line of text that could stay while
+  # the table changed (PILLAR-394).
+  script_limit=$(env -u PILLAR_TEST_IOS_TIME_LIMIT bash "$2" --print-time-limit --ui-only 2>/dev/null) || script_limit=""
+  case "$script_limit" in
+    "" | *[!0-9]* | 0) echo "$2 --print-time-limit --ui-only printed no limit this check can read: '$script_limit'"; return 1 ;;
+  esac
   if [ $((job_minutes * 60 - script_limit)) -lt "$UI_LIMIT_MARGIN" ]; then
     echo "--ui-only's own limit of $script_limit s ends $((job_minutes * 60 - script_limit)) s before ui-tests' timeout-minutes of $job_minutes, under $UI_LIMIT_MARGIN s: a hung UI run would end cancelled, which ci-complete accepts on main"
     return 1
@@ -235,3 +255,32 @@ ui_limit_fails "a copy of ci.yml that sets PILLAR_TEST_IOS_TIME_LIMIT for the UI
 sed 's|^        run: scripts/test-ios --ui-only$|        run: scripts/test-ios|' "$CI_YML" >"$tmp/ci.yml"
 cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy whose ui-tests runs another command is unchanged"
 ui_limit_fails "a copy of ci.yml whose ui-tests doesn't run --ui-only" "doesn't run 'scripts/test-ios --ui-only'"
+
+# The edits that got past the check before (PILLAR-394). The line that applies the limit, changed to a limit of 3000 s
+# while the default stays 2400:
+cp "$CI_YML" "$tmp/ci.yml"
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^TIME_LIMIT=\${PILLAR_TEST_IOS_TIME_LIMIT:-\$DEFAULT_TIME_LIMIT}$/TIME_LIMIT=${PILLAR_TEST_IOS_TIME_LIMIT:-3000}/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with another line applying the limit is unchanged"
+ui_limit_fails "a copy of scripts/test-ios that applies a limit of 3000 s in place of the default" "doesn't apply its limit with exactly one line"
+# A second assignment of TIME_LIMIT after the line that applies the default, which --print-time-limit never reaches:
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^SIMCTL_LIMIT=.*$/&\
+TIME_LIMIT=3000/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a second TIME_LIMIT line is unchanged"
+ui_limit_fails "a copy of scripts/test-ios that assigns TIME_LIMIT a second time" "assigns TIME_LIMIT on more than one line"
+# shellcheck disable=SC2016 # scripts/test-ios's own text, not a shell expansion
+sed 's/^SIMCTL_LIMIT=.*$/&\
+[ "$MODE" != ui-only ] || TIME_LIMIT=3000/' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios with a mode-conditional TIME_LIMIT is unchanged"
+ui_limit_fails "a copy of scripts/test-ios that assigns TIME_LIMIT a second time for one mode" "assigns TIME_LIMIT on more than one line"
+# The mode table giving --ui-only the unit tests, whose limit is 3000 s, past the job's 2,700 s, while the line the check
+# once read still says 2400:
+sed 's/^  ui-only) SCHEME=Pillar-UIOnly UNIT=0 /  ui-only) SCHEME=Pillar-UIOnly UNIT=1 /' "$TEST_IOS" >"$tmp/test-ios"
+cmp -s "$TEST_IOS" "$tmp/test-ios" && fail "the copy of scripts/test-ios whose --ui-only runs the unit tests is unchanged"
+ui_limit_fails "a copy of scripts/test-ios whose mode table gives --ui-only the unit tests' limit" "under $UI_LIMIT_MARGIN s"
+# A step after the one that runs the UI tests, that can hang past the script's limit:
+cp "$TEST_IOS" "$tmp/test-ios"
+awk '{ print } /^        run: scripts\/test-ios --ui-only$/ { print "      - run: sleep 4000" }' "$CI_YML" >"$tmp/ci.yml"
+cmp -s "$CI_YML" "$tmp/ci.yml" && fail "the copy of ci.yml with a step after the UI run is unchanged"
+ui_limit_fails "a copy of ci.yml with a step after the UI tests" "has a step after the one that runs"

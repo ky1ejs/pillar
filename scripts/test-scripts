@@ -4,8 +4,11 @@
 # scripts/ci-tested, scripts/testflight-decide, scripts/studio-queue, scripts/ci-complete (with the check that
 # ci-complete's list in ci.yml names every other job, decision 0172),
 # .github/scripts/label-pr, scripts/dead-code,
-# the stale check of the app's generated API code in scripts/generate-api, the expiry logic of the signing lanes in
-# ios/fastlane, the Git LFS check and the README screenshots check. It also checks what each of the apps' modules depends on, and the order of two fixes in scripts/test-ios. Five parts run only where a tool is installed:
+# the stale check of the app's generated API code in scripts/generate-api, the download limits in
+# scripts/generate-ios-project, the expiry logic of the signing lanes in ios/fastlane, the Git LFS check and the
+# README screenshots check. It also checks what each of the apps' modules depends on, and the order of two fixes in
+# scripts/test-ios.
+# Five parts run only where a tool is installed:
 # - scripts/test-dead-code needs Go, and prints "skipped" where Go is not on PATH. CI's dead-code-service job also
 #   runs it, with Go set up, whenever a change touches it.
 # - Nine checks need jq: scripts/test-test-ios, scripts/test-test-mac, scripts/test-check-ios-warnings,
@@ -47,6 +50,7 @@ scripts/test-ci-targets
 scripts/test-ci-ui-tests
 scripts/test-label-pr
 scripts/test-generate-api
+scripts/test-generate-ios-project
 # Builds deadcode and runs scripts/dead-code on a fixture module, so it needs Go, and runs the app's check on
 # stand-ins for Xcode and Periphery. It runs only where Go is on PATH, and says so where it doesn't. CI runs it in
 # the dead-code-service job, which sets up Go.
