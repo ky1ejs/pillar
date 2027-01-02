@@ -99,6 +99,8 @@ targets:
         product: MailFeature
       - package: Modules
         product: ComposeFeature
+      - package: Modules
+        product: AccountFeature
       # The session, the mail model and the fake-data mode, which both apps build at launch.
       - package: Modules
         product: PillarRoot
@@ -217,6 +219,8 @@ targets:
       - package: Modules
         product: MailFeature
       - package: Modules
+        product: AccountFeature
+      - package: Modules
         product: PillarRoot
       # For the modules. Embedded here, as in the iPhone app and for the same reason (decision 0140).
       - package: GRDB
@@ -246,11 +250,9 @@ targets:
         # actool writes only a few sizes of AppIcon.icns unless told to write all of them, and App Store Connect wants the 512 pt
         # @2x image in it (decision 0160).
         ASSETCATALOG_COMPILER_STANDALONE_ICON_BEHAVIOR: all
-        # App Sandbox and outgoing network, nothing else (decision 0125). TestFlight requires the sandbox.
-        CODE_SIGN_ENTITLEMENTS: PillarMac/PillarMac.entitlements
-        # Ad hoc, so a build needs no identity. The hardened runtime loads only libraries signed by the app's own team, and
-        # an ad hoc signature has none, so an ad hoc build that keeps it can't load GRDB: scripts/test-mac turns it off.
-        CODE_SIGN_IDENTITY: "-"
+        # Config/PillarMac.xcconfig sets the signing identity and the entitlements, which go by whether there is a team. The
+        # hardened runtime loads only libraries signed by the app's own team, and the signature of a build with no team names
+        # none, so such a build that keeps it can't load GRDB: scripts/test-mac turns it off.
         ENABLE_HARDENED_RUNTIME: YES
         # Holds only the keys the generated Info.plist can't: the values from Pillar.xcconfig.
         INFOPLIST_FILE: PillarMac/Info.plist

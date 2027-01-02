@@ -66,7 +66,10 @@ public enum AppEnvironment {
             return makeFakeAuth(mode: "signed-out", service: nil, onSignOut: onSignOut)
         }
         #endif
-        switch AppConfig.load(from: info) {
+        let config = AppConfig.load(from: info).flatMap { config in
+            platform.configProblem().map(Result.failure) ?? .success(config)
+        }
+        switch config {
         case .failure(let problem):
             return AuthModel(setup: .notConfigured(problem), secrets: InMemorySecretStore(), onSignOut: onSignOut)
         case .success(let config):

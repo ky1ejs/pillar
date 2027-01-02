@@ -9,12 +9,17 @@
 //   PILLAR_GOOGLE_SERVER_CLIENT_ID = 5678-efgh.apps.googleusercontent.com
 //   PILLAR_SERVICE_BASE_URL = https:/$()/pillar.example.ts.net
 //
+// The Mac app needs one more there, since it keeps a sign-in only when it is signed with a team (PillarMac.xcconfig):
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//
 // - PILLAR_GOOGLE_IOS_CLIENT_ID: the iOS OAuth client's ID (FOUNDING.md, follow-up A).
 // - PILLAR_GOOGLE_URL_SCHEME: that ID reversed, as Google's console shows it. The app checks it matches the ID.
 // - PILLAR_GOOGLE_SERVER_CLIENT_ID: the web client's ID, the service's PILLAR_GOOGLE_CLIENT_ID. Google issues the
 //   server auth code to this client.
 // - PILLAR_SERVICE_BASE_URL: the mail service's https URL on the tailnet. An xcconfig reads // as a comment, so
 //   write the slashes as https:/$()/ as above.
+// - DEVELOPMENT_TEAM: the Apple developer team's ID, from developer.apple.com/account, under Membership details.
 
 PILLAR_GOOGLE_IOS_CLIENT_ID =
 PILLAR_GOOGLE_URL_SCHEME = pillar-sign-in-not-configured

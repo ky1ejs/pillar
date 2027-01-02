@@ -1422,6 +1422,8 @@ struct AuthModelTests {
             return
         }
         #expect(message.contains("Couldn't reach Google"))
+        let unsaved = AuthModel.notice(for: .unavailable(domain: "com.google.GIDSignIn", code: -2))
+        #expect(unsaved == .failed("Pillar couldn't save the sign-in to the Keychain (com.google.GIDSignIn -2). Try again."))
     }
 
     @Test func otherSignInFailureShowsAnError() async {

@@ -8,14 +8,15 @@ extension AppPlatform {
     @MainActor static func test(
         makeGoogle: @escaping GoogleClientFactory = { _ in FakeGoogleSignInClient() },
         makeSecrets: @escaping SecretStoreFactory = { _, _ in InMemorySecretStore() },
+        configProblem: @escaping @MainActor () -> ConfigProblem? = { nil },
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { true },
         folders: @escaping @MainActor () -> AppFolders = { AppFolders(in: nil) },
         logSubsystem: String = "com.example.other", isOnline: @escaping @Sendable () async -> Bool = { false },
         fakeFolderParent: @escaping @MainActor () -> URL? = { nil }
     ) -> AppPlatform {
         AppPlatform(
-            makeGoogle: makeGoogle, makeSecrets: makeSecrets, keychainService: "com.example.other.auth",
-            keychainAccessGroup: "TEAM.com.example.other", isProtectedDataAvailable: isProtectedDataAvailable,
+            makeGoogle: makeGoogle, makeSecrets: makeSecrets, configProblem: configProblem,
+            keychainService: "com.example.other.auth", keychainAccessGroup: "TEAM.com.example.other", isProtectedDataAvailable: isProtectedDataAvailable,
             folders: folders, logSubsystem: logSubsystem, isOnline: isOnline, fakeFolderParent: fakeFolderParent)
     }
 }

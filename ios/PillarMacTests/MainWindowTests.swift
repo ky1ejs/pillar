@@ -1,3 +1,4 @@
+import AccountFeature
 import AppKit
 import Foundation
 import SwiftUI
@@ -6,13 +7,31 @@ import Testing
 
 @MainActor
 struct MainWindowTests {
-    @Test func theAppOpensOneWindow() async throws {
+    /// The app that hosts these tests, as it opens: one window, and Settings from its menu or with Command-comma.
+    @Test func theAppOpensOneWindowAndItsSettings() async throws {
+        func shown() -> [NSWindow] { NSApp.windows.filter(\.isVisible) }
         // The host app may still be opening it when the first test starts.
-        let deadline = ContinuousClock.now + .seconds(30)
-        while NSApp.windows.filter(\.isVisible).isEmpty, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await eventually { !shown().isEmpty }
+        #expect(shown().map(\.title) == ["Pillar"])
+
+        let menu = try #require(NSApp.mainMenu?.item(at: 0)?.submenu)
+        let item = try #require(menu.items.firstIndex { $0.keyEquivalent == "," })
+        #expect(menu.items[item].keyEquivalentModifierMask == .command)
+        menu.performActionForItem(at: item)
+
+        try await eventually(seen: { "The windows are \(shown().map(\.title))." }) { shown().count == 2 }
+        let settings = try #require(shown().first { $0.title != "Pillar" })
+        #expect(settings.contentLayoutRect.size == CGSize(width: 480, height: 300))
+        // While Settings is open, a closed main window comes back by a click on the Dock icon, and from the Window menu.
+        for byTheDock in [true, false] {
+            try #require(shown().first { $0 != settings }).performClose(nil)
+            try await eventually { shown() == [settings] }
+            if byTheDock { _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true) }
+            if !byTheDock { NSApp.windowsMenu.map { $0.performActionForItem(at: $0.indexOfItem(withTitle: "Main Window")) } }
+            try await eventually { shown().count == 2 }
         }
-        #expect(NSApp.windows.filter(\.isVisible).map(\.title) == ["Pillar"])
+        settings.close()
+        try await eventually { shown().map(\.title) == ["Pillar"] }
     }
 
     /// The sign-in screen, drawn to an image in each appearance. An empty view, or one whose mark or background is missing,

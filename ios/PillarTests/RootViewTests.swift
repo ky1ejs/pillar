@@ -1,3 +1,4 @@
+import AccountFeature
 import ComposeFeature
 import Foundation
 import MailFeature
@@ -25,13 +26,6 @@ struct RootViewTests {
         // The UI tests find the views by these identifiers, so changing them breaks them.
         #expect(InboxView.ID.list == "root-view")
         #expect(MainView.settingsButton == "settings-button")
-        #expect(SignInView.ID.view == "sign-in-view")
-        #expect(SignInView.ID.button == "sign-in-button")
-        #expect(SignInView.ID.error == "sign-in-error")
-        #expect(SignInView.ID.notConfigured == "sign-in-not-configured")
-        #expect(SettingsView.ID.signOut == "sign-out-button")
-        #expect(SettingsView.ID.handOff == "service-hand-off")
-        #expect(SettingsView.ID.linkService == "link-service-button")
     }
 
     @Test func viewsBuildTheirBodies() throws {
@@ -122,14 +116,5 @@ struct RootViewTests {
     private static func rowTouchView(in view: UIView) -> RowTouchView? {
         if let row = view as? RowTouchView { return row }
         return view.subviews.lazy.compactMap { rowTouchView(in: $0) }.first
-    }
-
-    @Test func settingsDescribesEveryHandOffState() {
-        let states: [HandOffState] = [.idle, .sending, .delivered, .owed, .notLinked("Refused.")]
-        let lines = states.map(SettingsView.describe)
-        #expect(Set(lines).count == states.count)
-        let notLinked = SettingsView.describe(.notLinked("Refused."))
-        #expect(notLinked.contains("isn't linked"))
-        #expect(notLinked.contains("Refused."))
     }
 }

@@ -173,13 +173,15 @@ fi
 # another, for --mail-web's build.
 # ENABLE_HARDENED_RUNTIME=NO: with it an app loads only libraries signed by its own team, and an ad hoc signature names no
 # team, so the Release app would stop at launch on GRDB's framework. The build signed for TestFlight has it on.
+# DEVELOPMENT_TEAM is empty, whatever a local xcconfig holds, so the app is signed ad hoc and without the Keychain access
+# group: macOS stops an app at launch that has the group and no provisioning profile (decision 0195).
 build() {
   local out=$1 status=0 start=$SECONDS
   shift
   xcodebuild "$@" -project "$IOS/Pillar.xcodeproj" -scheme "${SCHEME:-PillarMac}" \
     -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$DERIVED" \
     -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-    ${CACHE[@]+"${CACHE[@]}"} PILLAR_MAC_BUNDLE_ID="$BUNDLE_ID" ENABLE_HARDENED_RUNTIME=NO \
+    ${CACHE[@]+"${CACHE[@]}"} PILLAR_MAC_BUNDLE_ID="$BUNDLE_ID" ENABLE_HARDENED_RUNTIME=NO DEVELOPMENT_TEAM= \
     </dev/null >"$out" 2>&1 &
   CHILD=$!
   finish_child || status=$?
@@ -343,12 +345,16 @@ done
 [ "$missing" = 0 ] || die "the app would crash at launch: embed what it loads in ios/project.yml (embed: true on PillarMac's dependency)."
 
 # 2. The signature carries the entitlements decision 0125 names and no other. Xcode adds get-task-allow, which lets a
-# debugger attach, to any build it signs outside an archive.
-entitlements=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -convert json -o - - \
-  | jq -r 'to_entries[] | select(.key != "com.apple.security.get-task-allow") | "\(.key)=\(.value)"' | sort) \
-  || die "the app's entitlements can't be read."
+# debugger attach, to any build it signs outside an archive. The app that ships has an entitlements file of its own, with the
+# same ones and the Keychain access group: nothing here launches it, so one added to a single file would go unseen.
+list_entitlements() { plutil -convert json -o - "$1" | jq -r 'to_entries[] | select(.key != "com.apple.security.get-task-allow") | "\(.key)=\(.value)"' | sort; }
+entitlements=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | list_entitlements -) || die "the app's entitlements can't be read."
 [ "$entitlements" = "com.apple.security.app-sandbox=true
 com.apple.security.network.client=true" ] || die "the app is signed with entitlements other than the sandbox and outgoing network (decision 0125): ${entitlements:-none}"
+shipped=$(list_entitlements "$IOS/PillarMac/PillarMac.entitlements") || die "ios/PillarMac/PillarMac.entitlements can't be read."
+[ "$shipped" = "$entitlements
+"'keychain-access-groups=["$(AppIdentifierPrefix)$(CFBundleIdentifier)"]' ] \
+  || die "ios/PillarMac/PillarMac.entitlements, which the shipped app is signed with, isn't what this app has and its Keychain access group (decision 0195): $shipped"
 log "ok: the app embeds every framework it loads, and is signed with the sandbox and outgoing network only"
 
 # 3. The icon, which App Store Connect checks only at the upload (ITMS-90236, decision 0160). scripts/testflight runs the

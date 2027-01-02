@@ -18,6 +18,23 @@ func capture(
     prepare: (NSView) throws -> Void = { _ in }
 ) throws -> NSBitmapImageRep {
     let image = try draw(view, size: size, appearance: appearance, inFront: inFront, prepare: prepare)
+    try keep(image, named: name)
+    return image
+}
+
+/// `capture` for a view that works as it shows, such as a window that syncs: drawn once `isReady`.
+@MainActor
+func capture(
+    _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name, when isReady: () -> Bool
+) async throws {
+    let window = makeWindow(view, size: size, appearance: appearance)
+    defer { window.close() }
+    try await eventually(isReady)
+    try keep(image(of: window), named: name)
+}
+
+@MainActor
+private func keep(_ image: NSBitmapImageRep, named name: String) throws {
     let png = try #require(image.representation(using: .png, properties: [:]))
     Attachment.record(png, named: "\(name).png")
     // The sandbox lets the app write only in its own container, so scripts/test-mac hands it an open file.
@@ -25,7 +42,6 @@ func capture(
         let line = Data("\(name) \(png.base64EncodedString())\n".utf8)
         try FileHandle(fileDescriptor: descriptor).write(contentsOf: line)
     }
-    return image
 }
 
 /// `capture`'s image of `view`, without attaching or saving it. `windowSpace` stands in for the colour space of another
@@ -35,6 +51,16 @@ func draw(
     _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2,
     inFront: Bool = false, prepare: (NSView) throws -> Void = { _ in }
 ) throws -> NSBitmapImageRep {
+    let window = makeWindow(view, size: size, appearance: appearance, windowSpace: windowSpace, scale: scale, inFront: inFront)
+    defer { window.close() }
+    return try image(of: window, prepare: prepare)
+}
+
+@MainActor
+private func makeWindow(
+    _ view: some View, size: CGSize, appearance: NSAppearance.Name, windowSpace: NSColorSpace? = nil, scale: CGFloat = 2,
+    inFront: Bool = false
+) -> CaptureWindow {
     let host = NSHostingView(rootView: view)
     host.frame = CGRect(origin: .zero, size: size)
     let window = CaptureWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -46,8 +72,15 @@ func draw(
     let background = WindowBackground(frame: host.frame)
     background.addSubview(host)
     window.contentView = background
-    defer { window.close() }
     host.layoutSubtreeIfNeeded()
+    return window
+}
+
+@MainActor
+private func image(of window: CaptureWindow, prepare: (NSView) throws -> Void = { _ in }) throws -> NSBitmapImageRep {
+    let background = try #require(window.contentView)
+    let host = try #require(background.subviews.first)
+    let (size, scale) = (background.bounds.size, window.scale)
     settleLists(in: host)
     try prepare(host)
     settleLists(in: host)
