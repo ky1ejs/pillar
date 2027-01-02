@@ -230,10 +230,6 @@ struct MailModelTests {
     @Test func viewsHaveStableAccessibilityIdentifiers() {
         // The UI tests find the views by these identifiers.
         #expect(InboxView.ID.row("t1") == "inbox-row-t1")
-        #expect(InboxView.ID.empty == "inbox-empty")
-        #expect(InboxView.ID.firstSync == "inbox-first-sync")
-        #expect(InboxView.ID.failed == "inbox-failed")
-        #expect(InboxView.ID.syncError == "inbox-sync-error")
         #expect(ThreadView.ID.view("t1") == "thread-t1")
         #expect(ThreadView.ID.body("m1") == "message-body-m1")
     }

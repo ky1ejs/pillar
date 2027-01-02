@@ -154,7 +154,7 @@ public final class MailModel {
     /// "already granted" with no sheet), so the inbox says to sign out and in instead. Cleared by a sync that succeeds.
     private(set) var gmailRefusesDespiteGrant = false
 
-    /// What the last sync's failure means for the mail on this iPhone, until a sync succeeds.
+    /// What the last sync's failure means for the mail on this device, until a sync succeeds.
     var syncError: String? {
         guard let syncFailure else { return nil }
         if gmailRefusesDespiteGrant, case GmailError.http(let status, let reason?) = syncFailure,
@@ -342,13 +342,19 @@ public final class MailModel {
     }
     #endif
 
+    #if os(macOS)
+    private static let thisDevice = "this Mac"
+    #else
+    private static let thisDevice = "this iPhone"
+    #endif
+
     /// What the inbox says when a sync fails. `hasMailToRead`: whether the inbox holds mail that can be read.
     /// A refusal from Gmail names its status and reason codes (`GmailErrorReason`), never Gmail's message text.
     static func message(for error: any Error, hasMailToRead: Bool = true) -> String {
         switch error {
         case is URLError, AccessTokenError.refreshUnavailable:
             hasMailToRead
-                ? "Gmail can't be reached. Mail on this iPhone can still be read."
+                ? "Gmail can't be reached. Mail on \(thisDevice) can still be read."
                 : "Gmail can't be reached. Check your connection and try again."
         case GmailError.needsSignIn, AccessTokenError.needsSignIn:
             "Sign in again to get new mail."

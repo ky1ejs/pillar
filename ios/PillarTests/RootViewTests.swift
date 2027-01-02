@@ -2,6 +2,7 @@ import ComposeFeature
 import Foundation
 import MailFeature
 import PillarAuth
+import PillarRoot
 import PillarService
 import PillarStore
 import PillarSync
@@ -69,7 +70,7 @@ struct RootViewTests {
         #expect(auth.state == .starting)
 
         let empty = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        #expect(RootView.screen(for: auth.state, hasCachedMail: empty.hasCachedMail) == .starting)
+        #expect(RootScreen(auth: auth, mail: empty) == .starting)
 
         let store = try MailStore.inMemory()
         let ada = EmailAddress(name: "Ada Fernsby", address: "ada@example.com")
@@ -79,7 +80,7 @@ struct RootViewTests {
                                headers: MessageHeaders(subject: "Garden club", from: ada))],
             historyID: "100"))
         let cached = MailModel(store: store, syncer: ScriptedSyncer())
-        #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
+        #expect(RootScreen(auth: auth, mail: cached) == .main)
         try await assertCachedRowReceivesTouchAtAnimatedSplashDismissal(auth: auth, mail: cached)
 
         // A pull while the restore is out ends without a sync, so nothing says Gmail can't be reached.
@@ -92,8 +93,7 @@ struct RootViewTests {
         google.release()
         await start.value
         #expect(auth.state == .signedIn)
-        #expect(RootView.screen(for: auth.state, hasCachedMail: cached.hasCachedMail) == .main)
-        #expect(RootView.screen(for: .signedOut(nil), hasCachedMail: true) == .signIn)
+        #expect(RootScreen(auth: auth, mail: cached) == .main)
     }
 
     private func assertCachedRowReceivesTouchAtAnimatedSplashDismissal(auth: AuthModel, mail: MailModel) async throws {

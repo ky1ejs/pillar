@@ -52,6 +52,13 @@ struct AppRootTests {
         #expect(!root.mail.store.isUnavailableFallback)
     }
 
+    /// `scripts/test-mac` launches the Mac app with its tests in it and sets only the second.
+    @Test(arguments: ["XCTestConfigurationFilePath", "XCTestBundlePath"])
+    func eitherOfXCTestsVariablesMakesATestHost(variable: String) {
+        #expect(AppEnvironment.isTestHost([variable: "set"]))
+        #expect(!AppEnvironment.isTestHost(["PATH": "/usr/bin"]))
+    }
+
     @Test func signOutEndsThePlatformThenComposeThenErasesTheMail() async throws {
         let ends = Ends()
         let root = try launch(["--pillar-fake-auth=signed-in"], ends)

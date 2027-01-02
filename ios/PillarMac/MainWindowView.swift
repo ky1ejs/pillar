@@ -1,28 +1,32 @@
+import MailFeature
+import PillarRoot
 import PillarUI
 import SwiftUI
 
-/// What the main window shows. There is no mail yet: only the brand mark, with the
-/// app's name under it, on Pillar's background.
-///
-/// The background is `PillarUI`'s (decision 0126). The mark is a copy, in this target's asset catalogue, of the iPhone
-/// app's `LaunchMark`, which stays in that app for its launch screen, and the accent colour is this target's own.
+/// The main window: the sign-in screen when signed out, the mail when signed in.
 struct MainWindowView: View {
+    let session: AppSession
+    let mail: MailModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// The smallest the window gets, with room for the three columns.
+    nonisolated static let minimumSize = CGSize(width: 800, height: 500)
+
     var body: some View {
-        ZStack {
-            Theme.background
-                .ignoresSafeArea()
-            Image("Mark")
-                .resizable()
-                .scaledToFit()
-                .frame(height: 160)
-                .accessibilityLabel("Pillar")
+        let auth = session.auth
+        Group {
+            switch RootScreen(auth: auth, mail: mail) {
+            case .main:
+                MailView(auth: auth, mail: mail)
+            case .starting:
+                SplashView()
+            case .signIn:
+                SignInView(state: auth.state) { Task { await auth.signIn() } }
+            }
         }
-        .frame(minWidth: 640, minHeight: 400)
+        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
+        .task { await auth.start() }
+        // Companies in the inbox are looked up only while the app is in use (decision 0157).
+        .onChange(of: scenePhase, initial: true) { mail.domainIcons?.isActive = scenePhase == .active }
     }
 }
-
-#if DEBUG
-#Preview {
-    MainWindowView()
-}
-#endif

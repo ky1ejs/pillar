@@ -15,29 +15,29 @@ struct MainWindowTests {
         #expect(NSApp.windows.filter(\.isVisible).map(\.title) == ["Pillar"])
     }
 
-    /// The window's view, drawn to a PNG in each appearance. An empty view, or one whose mark or background is missing
-    /// from the asset catalogue, fails: the pillar box's red has to be in the middle and the background at the corner.
+    /// The sign-in screen, drawn to an image in each appearance. An empty view, or one whose mark or background is missing,
+    /// fails: the pillar box's red has to be above the middle and the background at the corner.
     @Test(arguments: [
-        (NSAppearance.Name.aqua, "main-window-light", 0xF6F1E7),
-        (NSAppearance.Name.darkAqua, "main-window-dark", 0x121317),
+        (NSAppearance.Name.aqua, 0xF6F1E7),
+        (NSAppearance.Name.darkAqua, 0x121317),
     ])
-    func theMainWindowShowsTheBrandMark(appearance: NSAppearance.Name, name: String, background: Int) throws {
-        let image = try capture(
-            MainWindowView(), named: name, size: CGSize(width: 1100, height: 720), appearance: appearance
-        )
+    func theSignInScreenShowsTheBrandMark(appearance: NSAppearance.Name, background: Int) throws {
+        let image = try draw(Self.signIn, size: CGSize(width: 1100, height: 720), appearance: appearance)
         let corner = try colour(of: image, x: 4, y: 4)
         #expect(distance(corner, background) < 0.05, "the corner is \(corner)")
-        // A little above the middle: the pillar box's body, clear of its slot, its plate and the name below it.
-        let middle = try colour(of: image, x: image.pixelsWide / 2, y: image.pixelsHigh * 47 / 100)
-        #expect(distance(middle, 0xC41E2A) < 0.1, "the middle is \(middle)")
+        // The middle of the pillar box's column: its body is the only red there.
+        let column = try (0..<image.pixelsHigh / 2).map { try colour(of: image, x: image.pixelsWide / 2, y: $0) }
+        #expect(column.filter { distance($0, 0xC41E2A) < 0.1 }.count > 40)
     }
+
+    private static let signIn = SignInView(state: .signedOut(nil)) {}
 
     /// A window has its display's colour space, so a capture mustn't depend on the window's.
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
     func aCaptureIsTheSameInAnyColourSpace(appearance: NSAppearance.Name) throws {
         let images = try [NSColorSpace.sRGB, .displayP3, .adobeRGB1998].map {
             try draw(
-                MainWindowView(), size: CGSize(width: 1100, height: 720), appearance: appearance, windowSpace: $0
+                Self.signIn, size: CGSize(width: 1100, height: 720), appearance: appearance, windowSpace: $0
             )
         }
         #expect(images.allSatisfy { $0.pixelsWide == 2200 && $0.pixelsHigh == 1440 })

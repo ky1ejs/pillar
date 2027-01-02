@@ -201,7 +201,18 @@ targets:
       - package: Modules
         product: PillarStore
       - package: Modules
+        product: PillarSync
+      - package: Modules
+        product: PillarAvatars
+      - package: Modules
+        product: PillarAuth
+      - package: Modules
         product: PillarUI
+      # Google's SDK and the Keychain. Only app targets link it (decision 0126).
+      - package: Modules
+        product: PillarAuthLive
+      - package: Modules
+        product: MailFeature
       - package: Modules
         product: PillarRoot
       # For the modules. Embedded here, as in the iPhone app and for the same reason (decision 0140).
@@ -252,6 +263,8 @@ targets:
     sources:
       - path: PillarMacTests
         excludes: [MailWeb]
+      # A configured build's Info.plist, and one made-up mail.
+      - path: Modules/Tests/PillarRootTests/Shared
     dependencies:
       - target: PillarMac
     settings:
@@ -265,7 +278,7 @@ targets:
 
   # The iPhone's mail web view tests, built for macOS with the app's mail web view code, to run with no simulator
   # (PILLAR-379, docs/ci-speed.md section 6). The iPhone's files themselves, not copies: what only one platform has is in
-  # `#if os(macOS)` in them. No host app: the Mac app's copy of the modules has only what it uses, no mail yet, and a
+  # `#if os(macOS)` in them. No host app: the Mac app's copy of the modules has only what it uses, no web view yet, and a
   # hosted bundle that linked the modules itself would put a second copy of what both have in its process. Only
   # `scripts/test-mac --mail-web` builds and runs it, from the PillarMac-MailWeb scheme, with Xcode's xctest; CI doesn't
   # (decision 0166). It is kept for MailWeb's move into its module (PILLAR-272) and a move of tests should PILLAR-D160 be
@@ -330,6 +343,17 @@ schemes:
         - name: PillarMacTests
     archive:
       config: Release
+  # For Xcode's Run button: the Mac app on fake mail, signed in, with no account and no network. Untick the first argument
+  # and tick the second to start at the sign-in screen. Nothing in scripts/ uses it.
+  PillarMac-FakeMail:
+    build:
+      targets:
+        PillarMac: [run]
+    run:
+      config: Debug
+      commandLineArguments:
+        "--pillar-fake-auth=signed-in": true
+        "--pillar-fake-auth=signed-out": false
   # Only for scripts/test-mac --mail-web (decision 0166): a scheme of its own, so the PillarMac scheme's build doesn't
   # build the bundle a default run never runs.
   PillarMac-MailWeb:
