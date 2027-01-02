@@ -68,6 +68,70 @@ struct AttachmentOpenerTests {
         #expect(opener.preview == nil)
     }
 
+    /// A file saved has the attachment's bytes, where the user said, in place of what was there. The panel is offered the safe
+    /// name only, and only once the bytes are here.
+    @Test func anAttachmentIsSavedWhereTheUserSays() async throws {
+        let cache = CountingCache(remote: ["3": pdfBytes], network: .held)
+        let opener = AttachmentOpener(cache: cache)
+        let row = AttachmentRow.rows(messageID: InlineFixture.messageID, parts: [
+            MessagePart(partID: "3", mimeType: "application/pdf", filename: "../../Library/.agenda.html", attachmentID: "a", size: 9),
+        ])[0]
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Saved-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let place = folder.appending(path: "Chosen.pdf")
+        try Data("An older file, longer than the new one is".utf8).write(to: place)
+        var offered: [String] = []
+
+        let save = Task { await opener.save(row) { offered.append($0); return place } }
+        try await waitForMail("the fetch to start") { await cache.heldFetches > 0 }
+        #expect(opener.state(of: row) == .fetching && offered.isEmpty)
+        await cache.release()
+        await save.value
+
+        #expect(offered == [row.filename] && !row.filename.contains("/") && !row.filename.hasPrefix("."), "\(offered)")
+        #expect(try Data(contentsOf: place) == pdfBytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Chosen.pdf"])
+        #expect(opener.state(of: row) == .idle && opener.preview == nil)
+        #expect(try mark(of: place) == kLSQuarantineTypeEmailAttachment as String)
+    }
+
+    /// Cancelled, or with no connection, nothing is written, and without the bytes nobody is asked where. A place that can't
+    /// be written says so, and the next try can work.
+    @Test func anAttachmentThatIsntSavedSaysWhy() async throws {
+        let row = agenda
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Unsaved-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let offline = AttachmentOpener(cache: CountingCache(network: .offline))
+        await offline.save(row) { _ in Issue.record("Asked where to save nothing"); return nil }
+        #expect(offline.state(of: row) == .needsConnection)
+
+        let opener = AttachmentOpener(cache: CountingCache(onDisk: ["3": pdfBytes]))
+        await opener.save(row) { _ in nil }
+        #expect(opener.state(of: row) == .idle)
+        await opener.save(row) { folder.appending(path: $0) }
+        #expect(opener.state(of: row) == .notSaved)
+        #expect(AttachmentOpener.detail(of: row, in: .notSaved) == "Couldn't be saved there")
+
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await opener.save(row) { folder.appending(path: $0) }
+        #expect(opener.state(of: row) == .idle)
+        #expect(try Data(contentsOf: folder.appending(path: "agenda.pdf")) == pdfBytes)
+    }
+
+    /// What Quick Look shows, and can hand on to another app, has Gatekeeper's mark too.
+    @Test func anOpenedAttachmentIsMarkedAsFromMail() async throws {
+        let opener = AttachmentOpener(cache: CountingCache(onDisk: ["3": pdfBytes]))
+        await opener.open(agenda)
+        #expect(try mark(of: #require(opener.preview?.url)) == kLSQuarantineTypeEmailAttachment as String)
+    }
+
+    /// The type on macOS's quarantine mark. These tests have no sandbox, whose own mark has none.
+    private func mark(of file: URL) throws -> String? {
+        try file.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties?[kLSQuarantineTypeKey as String] as? String
+    }
+
     private func syncedReceipt() async throws -> (MailStore, GmailClient, URL) {
         let client = GmailClient(
             tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))

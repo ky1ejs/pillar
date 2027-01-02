@@ -24,7 +24,7 @@ public struct AttachmentLabel: View {
                     .truncationMode(.middle)
                 Text(AttachmentOpener.detail(of: row, in: state))
                     .font(.footnote)
-                    .foregroundStyle(state == .needsConnection || state == .failed ? .red : .secondary)
+                    .foregroundStyle([.idle, .fetching].contains(state) ? Color.secondary : .red)
             }
             Spacer(minLength: 0)
             if state == .fetching {

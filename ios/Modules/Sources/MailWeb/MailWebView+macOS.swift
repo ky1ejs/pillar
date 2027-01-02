@@ -28,15 +28,31 @@ enum MailWebPlatform {
         return tint
     }
 
-    /// A script of the platform's own, run before the others, or nil: the page shows no scroll bars. Where macOS always shows
-    /// them, as it does with a mouse, one would take 17 points of the page's width while the view is still shorter than its
-    /// mail. The mail would be measured at that width, and the view left too tall. A sheet of the document's own, so the mail's
-    /// markup stays as it is.
+    /// A script of the platform's own, run before the others, or nil.
+    ///
+    /// The page shows no scroll bars. Where macOS always shows them, as it does with a mouse, one would take 17 points of the
+    /// page's width while the view is still shorter than its mail. The mail would be measured at that width, and the view left
+    /// too tall. A sheet of the document's own, so the mail's markup stays as it is.
+    ///
+    /// A box that scrolls down by itself, such as a code block with a `max-height`, is opened to its full height, since the
+    /// thread takes every scroll up or down and what is below its edge couldn't be reached. Its `height` goes only where it
+    /// cuts the box's content off, which is looked at again once the images are in.
     static let pageScript: String? = """
         (() => {
           const sheet = new CSSStyleSheet();
           sheet.replaceSync('html{scrollbar-width:none!important}');
           Reflect.set(Document.prototype, 'adoptedStyleSheets', [sheet], document);
+          const size = (node, key) => Reflect.get(Element.prototype, key, node);
+          const openBoxes = () => {
+            for (const node of Document.prototype.querySelectorAll.call(document, 'body *')) {
+              if (!(node instanceof HTMLElement) || !/auto|scroll/.test(getComputedStyle(node).overflowY)) { continue; }
+              const style = Reflect.get(HTMLElement.prototype, 'style', node);
+              style.setProperty('max-height', 'none', 'important');
+              if (size(node, 'scrollHeight') > size(node, 'clientHeight')) { style.setProperty('height', 'auto', 'important'); }
+            }
+          };
+          openBoxes();
+          addEventListener('load', openBoxes);
         })()
         """
 
@@ -102,9 +118,11 @@ private final class FullHeightWebView: WKWebView {
     }
 
     override func keyDown(with event: NSEvent) {
-        // With a modifier, such as Shift, they extend the selection.
-        let isPlain = event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command])
-        if isPlain, let key = event.specialKey, Self.scrollKeys.contains(key) {
+        // With a modifier, such as Shift, they extend the selection. Shift-Space scrolls too, up where Space goes down.
+        let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        let scrolls = event.specialKey.map { modifiers.isEmpty && Self.scrollKeys.contains($0) }
+            ?? (modifiers.isSubset(of: .shift) && event.charactersIgnoringModifiers == " ")
+        if scrolls {
             nextResponder?.keyDown(with: event)
         } else {
             super.keyDown(with: event)

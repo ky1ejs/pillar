@@ -25,13 +25,13 @@ public struct ThreadPlaceholder: View {
         case .failed(let message):
             ContentUnavailableView {
                 Label("Conversation Couldn't Load", systemImage: "wifi.exclamationmark")
+                    .accessibilityIdentifier(ID.fetchFailed)
             } description: {
                 Text(message)
             } actions: {
                 Button("Try Again") { Task { await model.retry() } }
                     .accessibilityIdentifier(ID.retry)
             }
-            .accessibilityIdentifier(ID.fetchFailed)
         case .idle:
             ContentUnavailableView("No Messages", systemImage: "envelope",
                                    description: Text("This conversation isn't on \(MailModel.thisDevice)."))

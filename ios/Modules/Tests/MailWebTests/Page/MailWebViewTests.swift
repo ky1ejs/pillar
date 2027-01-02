@@ -1007,7 +1007,13 @@ struct MailWebPageTests {
         let paragraphs = (1...20).map { "<p>Paragraph \($0) of a mail.</p>" }.joined()
         try await page.load(html.replacingOccurrences(of: "%@", with: paragraphs))
         #expect(await eventually { heights.last > 600 }, "Height: \(heights.last)")
-        #expect(try await page.evaluate("String(document.querySelector('[style]'))") == "null")
+        // The Mac opens a box that scrolls down by itself (`MacWebViewTests`), here the wrapper.
+        #if os(macOS)
+        let untouched = ":not(.w)"
+        #else
+        let untouched = ""
+        #endif
+        #expect(try await page.evaluate("String(document.querySelector('[style]\(untouched)'))") == "null")
     }
 
     #if os(iOS)

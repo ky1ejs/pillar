@@ -426,7 +426,7 @@ public final class ThreadModel {
     @ObservationIgnored private let sharedMailboxes: SharedMailboxDomains?
     @ObservationIgnored private let domainIcons: DomainIcons?
     @ObservationIgnored private var fetched = false
-    /// The messages marked read since the thread opened.
+    /// The messages marked read since the thread opened, and those `leaveUnread(ifMadeUnreadAgain:)` names.
     @ObservationIgnored private var markedRead: Set<String> = []
 
     /// - Parameters:
@@ -511,6 +511,16 @@ public final class ThreadModel {
     public var isRead: Bool {
         !messages.isEmpty && !messages.contains { $0.message.labelIDs.contains(Label.unreadID) }
     }
+
+    /// The shown messages that are read.
+    public var readMessageIDs: Set<String> {
+        Set(messages.filter { !$0.message.labelIDs.contains(Label.unreadID) }.map(\.id))
+    }
+
+    /// Takes messages the user has had in front of them, read, out of `unreadMessageIDs` until the thread next opens. One
+    /// that is unread again was made so by the user's own Mark as Unread or in another client, which this open must not undo
+    /// (decision 0164). Only for a thread on screen: one the iPhone's pager holds beside it isn't open yet.
+    public func leaveUnread(ifMadeUnreadAgain messageIDs: Set<String>) { markedRead.formUnion(messageIDs) }
 
     /// The shown messages to mark read: those unread, but for any marked since the thread opened. One of those that is
     /// unread again was made so in another client, which this open must not undo.

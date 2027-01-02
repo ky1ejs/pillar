@@ -37,4 +37,28 @@ struct MarkReadTests {
         #expect(try store.threadRows(ids: ["t1"]).first?.isUnread == false)
         #expect(thread.unreadMessageIDs.isEmpty)
     }
+
+    /// Decision 0164: a message the user has had in front of them, read, isn't marked read again when it is made unread, until
+    /// the thread next opens. One nobody has seen is.
+    @Test func aSeenMessageMadeUnreadIsLeftUnreadUntilTheNextOpen() async throws {
+        let store = try MailStore.inMemory()
+        func apply(_ labels: Set<String>, to ids: [String]) throws {
+            try store.apply(SyncBatch(messages: ids.map {
+                Cached.message($0, thread: "t1", minutes: 0, from: Cached.ada, subject: "Lunch", labels: labels)
+            }))
+        }
+        try apply([Label.inboxID], to: ["m1", "m2"])
+        let mail = MailModel(store: store, syncer: ScriptedSyncer())
+        let (seen, beside) = (mail.thread(for: ThreadRoute(threadID: "t1")), mail.thread(for: ThreadRoute(threadID: "t1")))
+        #expect(seen.readMessageIDs == ["m1", "m2"])
+        seen.leaveUnread(ifMadeUnreadAgain: seen.readMessageIDs)
+
+        try apply([Label.inboxID, Label.unreadID], to: ["m1", "m2", "m3"])
+
+        try await waitForMail("the new labels") { seen.messages.count == 3 && beside.messages.count == 3 }
+        #expect(seen.readMessageIDs.isEmpty)
+        #expect(seen.unreadMessageIDs == ["m3"])
+        #expect(beside.unreadMessageIDs == ["m1", "m2", "m3"])
+        #expect(mail.thread(for: ThreadRoute(threadID: "t1")).unreadMessageIDs == ["m1", "m2", "m3"])
+    }
 }
