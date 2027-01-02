@@ -1,13 +1,14 @@
 // Package reports takes Bugger reports from the app (FOUNDING.md, follow-up
 // C): it keeps each one's screenshots in a reports folder until Orca has its
 // task, numbers it, and sends Orca one task with its typed text, its device
-// details and its screenshots as attachments. The request format is Bugger
+// details, its screenshots and its app log as attachments. The request format is Bugger
 // 2.1.0's HTTPReportSubmitter; docs/service.md states it.
 //
 // Everything in a report came from a phone and is treated as hostile: sizes
 // and counts are capped before anything is buffered, a screenshot is kept
-// only if its bytes are PNG or JPEG, files are named from the report number
-// alone, and neither the typed text nor a screenshot is ever logged.
+// only if its bytes are PNG or JPEG and the app log only if it is plain text,
+// files are named from the report number or a fixed name, and neither the
+// typed text nor an attachment is ever logged.
 package reports
 
 import (
@@ -54,6 +55,11 @@ const (
 	// MaxImage bounds one screenshot, as Orca does. A larger attachment is
 	// left out.
 	MaxImage = orca.MaxAttachmentBytes
+	// MaxLog bounds the app log, as Orca bounds a text file.
+	MaxLog = orca.MaxTextBytes
+	// logName is the file name Bugger gives the app log, and the name it is
+	// stored and sent under.
+	logName = "logs.txt"
 	// maxReportJSON bounds the report part.
 	maxReportJSON = 256 << 10
 	// MaxText bounds the typed text, in characters. With its fences and the
@@ -219,14 +225,14 @@ func (r *report) valid() bool {
 
 // leftOut counts a report's attachments that are not sent, by reason.
 type leftOut struct {
-	overLimit, notImage, tooBig, missing int
+	overLimit, notImage, tooBig, missing, badLog int
 }
 
-func (l leftOut) total() int { return l.overLimit + l.notImage + l.tooBig + l.missing }
+func (l leftOut) total() int { return l.overLimit + l.notImage + l.tooBig + l.missing + l.badLog }
 
 // Receive reads one request's parts: the report part first, then up to
 // MaxAttachments attachment parts, of which the first MaxScreenshots PNG or
-// JPEG files of at most MaxImage are kept. The caller bounds the body with
+// JPEG files of at most MaxImage are kept, and the first logs.txt. The caller bounds the body with
 // MaxBody.
 func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, error) {
 	part, err := mr.NextPart()
@@ -270,6 +276,7 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	var shots []store.Screenshot
 	var sizes []int64
 	var left leftOut
+	var appLog []byte
 	var parts int
 	var bytesIn int64
 	drain := func(p io.Reader) error {
@@ -290,6 +297,22 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 		}
 		if parts++; parts > MaxAttachments {
 			return Receipt{}, &Refused{"too_many_attachments"}
+		}
+		if part.FileName() == logName {
+			text, err := io.ReadAll(io.LimitReader(part, MaxLog+1))
+			bytesIn += int64(len(text))
+			if err != nil {
+				return Receipt{}, partError(err)
+			}
+			if appLog == nil && plainText(text) {
+				appLog = text
+				continue
+			}
+			left.badLog++
+			if err := drain(part); err != nil {
+				return Receipt{}, partError(err)
+			}
+			continue
 		}
 		if len(shots) >= MaxScreenshots {
 			left.overLimit++
@@ -326,15 +349,41 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	}
 
 	boundary := newBoundary()
-	// The request to Orca must fit its 52 MiB. Five screenshots of 10 MiB
-	// and the largest task do, so this only guards the arithmetic.
+	images := len(shots)
+	// The log goes after the screenshots. Five screenshots of 10 MiB fill
+	// Orca's 50 MiB of files, so a log beside them is left out.
+	if appLog != nil {
+		var size int64
+		for _, n := range sizes {
+			size += n
+		}
+		if size+int64(len(appLog)) > orca.MaxFileBytes {
+			left.badLog++
+		} else {
+			if err := writeNew(filepath.Join(tmp, logName), appLog); err != nil {
+				return Receipt{}, err
+			}
+			sum := sha256.Sum256(appLog)
+			shots = append(shots, store.Screenshot{Name: logName, SHA256: hex.EncodeToString(sum[:])})
+			sizes = append(sizes, int64(len(appLog)))
+		}
+	}
+	hasLog := len(shots) > images
+	// The request to Orca must fit its 52 MiB. Orca's 50 MiB of files and the
+	// largest task do, so this only guards the arithmetic.
 	for len(shots) > 0 && requestSize(boundary, shots, sizes) > orca.MaxBody {
 		last := len(shots) - 1
 		if err := os.Remove(filepath.Join(tmp, shots[last].Name)); err != nil {
 			return Receipt{}, err
 		}
+		if shots[last].Name == logName {
+			hasLog = false
+			left.badLog++
+		} else {
+			images--
+			left.overLimit++
+		}
 		shots, sizes = shots[:last], sizes[:last]
-		left.overLimit++
 	}
 	var stored int64
 	for _, n := range sizes {
@@ -347,7 +396,7 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	received := in.Now().UTC()
 	n, dup, err := in.Store.AddReport(ctx, store.NewReport{BuggerID: buggerID, Screenshots: shots, Boundary: boundary},
 		received,
-		func(n int64) ([]byte, error) { return taskBody(n, &rep, len(shots), left, received) },
+		func(n int64) ([]byte, error) { return taskBody(n, &rep, images, hasLog, left, received) },
 		func(n int64) error {
 			if err := in.writeNumbered(n); err != nil {
 				// The report's folder stays, as the record of its number,
@@ -379,12 +428,12 @@ func (in *Intake) Receive(ctx context.Context, mr *multipart.Reader) (Receipt, e
 	in.reports++
 	in.recent = append(in.recent, in.Now())
 	in.mu.Unlock()
-	in.Log.Info("report stored", "report", n, "screenshots", len(shots), "skipped", left.total(),
+	in.Log.Info("report stored", "report", n, "screenshots", images, "log", hasLog, "skipped", left.total(),
 		"attachment_bytes", bytesIn, "text_chars", utf8.RuneCountInString(rep.Description))
 	if in.Wake != nil {
 		in.Wake()
 	}
-	return Receipt{Number: n, Screenshots: len(shots), Skipped: left.total()}, nil
+	return Receipt{Number: n, Screenshots: images, Skipped: left.total()}, nil
 }
 
 // requestSize is the size of the request to Orca for these screenshots,
@@ -665,7 +714,7 @@ var ErrScreenshotLost = errors.New("a screenshot is missing or changed on disk")
 // has decided yet. It waits for the next start.
 var errUndecided = errors.New("a report from an earlier build waits for a start to decide its screenshots")
 
-var shotName = regexp.MustCompile(`^[1-9][0-9]{0,3}\.(png|jpg)$`)
+var shotName = regexp.MustCompile(`^([1-9][0-9]{0,3}\.(png|jpg)|logs\.txt)$`)
 
 // Load reads the screenshots a report sends with its task, in order, and
 // checks each against the SHA-256 stored with it, so every try sends the same
@@ -847,8 +896,23 @@ func writeNew(name string, data []byte) error {
 	return f.Close()
 }
 
-// contentType is the type a stored screenshot is sent as, from its name.
+// plainText reports whether b is a log Orca takes: UTF-8 of 1 byte to MaxLog,
+// with no control character but tab and line ends, and no bidi control.
+func plainText(b []byte) bool {
+	if len(b) == 0 || len(b) > MaxLog || !utf8.Valid(b) {
+		return false
+	}
+	return bytes.IndexFunc(b, func(c rune) bool {
+		return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || (c >= 0x7f && c <= 0x9f) ||
+			(c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+	}) < 0
+}
+
+// contentType is the type a stored attachment is sent as, from its name.
 func contentType(name string) string {
+	if name == logName {
+		return "text/plain"
+	}
 	if strings.HasSuffix(name, ".jpg") {
 		return "image/jpeg"
 	}

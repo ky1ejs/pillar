@@ -167,13 +167,13 @@ public enum AppEnvironment {
         // Mail stored before the search index existed is indexed now, in the background, never on the main thread
         // at launch (PILLAR-149). Search finds what is indexed so far meanwhile.
         Task.detached(priority: .utility) {
-            do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(error)") }
+            do { try await store.fillSearchIndex() } catch { log.error("couldn't fill the search index: \(logDescription(of: error), privacy: .public)") }
         }
         // Likewise the recipient index for compose's suggestions (decision 0093), which answers from what is filled so
         // far meanwhile.
         Task.detached(priority: .utility) {
             do { try await store.fillRecipientIndex() } catch {
-                log.error("couldn't fill the recipient index: \(error)")
+                log.error("couldn't fill the recipient index: \(logDescription(of: error), privacy: .public)")
             }
         }
         // A draft folder that can't be made is like the attachments folder: the draft then lasts until the system

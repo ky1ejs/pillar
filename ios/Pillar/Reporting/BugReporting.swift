@@ -11,8 +11,8 @@ import PillarRoot
 /// A report holds the text the reporter typed or dictated, the app's own screenshot, any pictures they picked from
 /// their photo library, and Bugger's device details (OS, model, app version). `PillarApp` turns the picker and
 /// dictation on (decision 0097). Dictation is recognised on the device, and only its text is sent. Mail is blacked
-/// out in the app's own screenshot, never in a picked picture. No log provider is passed, so Bugger collects no app
-/// logs and shows no logs section (decision 0091). Below the reporter's text the app adds its diagnostics (`DiagnosticsPacker`): whether
+/// out in the app's own screenshot, never in a picked picture. It also holds the app's log (`AppLog`, decision 0192)
+/// unless the reporter leaves it out. Below the reporter's text the app adds its diagnostics (`DiagnosticsPacker`): whether
 /// Google granted the Gmail scope and the last sync failure's error type, status and Gmail's reason codes, never
 /// mail and never Gmail's message text.
 enum BugReporting {
@@ -33,6 +33,7 @@ enum BugReporting {
         Bugger(
             deviceInfoProvider: DefaultDeviceInfoProvider(),
             screenshotProvider: nil,
+            logProvider: LogProvider { try AppLog.text() },
             packer: DiagnosticsPacker(base: JSONReportPacker(), diagnostics: diagnostics),
             submitter: HTTPReportSubmitter(url: reportsURL(base: base), session: session, headers: clientHeader)
         )

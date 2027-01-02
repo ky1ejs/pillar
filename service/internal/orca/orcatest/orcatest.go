@@ -3,11 +3,12 @@
 // (backend/src/api/v1/handler.ts, tasks.ts and task-input.ts in ky1ejs/orca
 // at 000a2a1): the Content-Length (411, 413 over 52 MiB), the API key, an
 // Idempotency-Key, one task part of JSON with only known fields, and 0 to 5
-// attachment parts. Like Orca, a repeated key gets the task it made (200)
+// images and at most 3 other files. Like Orca, a repeated key gets the task it made (200)
 // when the request's fingerprint matches (the task JSON and each attachment's
 // declared type, size and bytes, in order) and 422 when it doesn't, before
 // anything else is validated. Each attachment must be declared image/png or
-// image/jpeg, start with that format's signature, and be 1 byte to 10 MiB.
+// image/jpeg, start with that format's signature, and be 1 byte to 10 MiB,
+// or be declared text/plain and be UTF-8 of 1 byte to 2 MiB.
 // With NoStorage set, a request with attachments gets 503
 // storage_unavailable. Like Orca's Postgres, it can't store a NUL: a
 // description holding one gets 500.
@@ -29,6 +30,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // Key is the made-up API key the fake accepts.
@@ -39,6 +41,8 @@ const (
 	maxBody        = 52 << 20
 	maxAttachments = 5
 	maxAttachment  = 10 << 20
+	maxTextFile    = 2 << 20
+	maxFiles       = 3
 )
 
 // Step scripts one request. A Status answers with that error, with Code as
@@ -299,7 +303,13 @@ func (s *Server) create(r *http.Request, raw []byte) (int, string) {
 	if taskJSON == nil {
 		return s.problem("no task part")
 	}
-	if len(files) > maxAttachments {
+	texts := 0
+	for _, f := range files {
+		if f.ContentType == "text/plain" {
+			texts++
+		}
+	}
+	if len(files)-texts > maxAttachments || texts > maxFiles {
 		return s.problem("%d attachments", len(files))
 	}
 
@@ -325,7 +335,11 @@ func (s *Server) create(r *http.Request, raw []byte) (int, string) {
 	}
 	for i, f := range files {
 		sig, known := signatures[f.ContentType]
-		if !known || len(f.Data) == 0 || len(f.Data) > maxAttachment || !bytes.HasPrefix(f.Data, sig) {
+		limit := maxAttachment
+		if f.ContentType == "text/plain" {
+			known, limit = utf8.Valid(f.Data), maxTextFile
+		}
+		if !known || len(f.Data) == 0 || len(f.Data) > limit || !bytes.HasPrefix(f.Data, sig) {
 			if !s.refusals {
 				s.problems = append(s.problems, fmt.Sprintf("attachment %d: %s, %d bytes", i+1, f.ContentType, len(f.Data)))
 			}

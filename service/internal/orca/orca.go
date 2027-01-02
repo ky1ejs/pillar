@@ -31,22 +31,27 @@ const BaseURL = "https://orca-api.fly.dev"
 // maxResponse bounds how much of an answer is read.
 const maxResponse = 64 << 10
 
-// What Orca takes in one request (handler.ts and task-input.ts at 000a2a1).
+// What Orca takes in one request (handler.ts and task-input.ts at 000a2a1;
+// attachment-types.json at 4f606b6 for the text and total limits).
 const (
 	// MaxBody is the largest request, by its Content-Length.
 	MaxBody = 52 << 20
-	// MaxAttachments is the most attachment parts.
+	// MaxAttachments is the most images.
 	MaxAttachments = 5
 	// MaxAttachmentBytes is the largest attachment; the smallest is 1 byte.
 	MaxAttachmentBytes = 10 << 20
+	// MaxTextBytes is the largest text file.
+	MaxTextBytes = 2 << 20
+	// MaxFileBytes is the most all attachments may add up to.
+	MaxFileBytes = 50 << 20
 )
 
-// Attachment is one file sent with a task. Orca takes PNG and JPEG only,
-// checks the declared type against the file's first bytes, and names the file
-// itself, so Name never reaches a person.
+// Attachment is one file sent with a task: a PNG, a JPEG or plain text. Orca
+// takes its type from Name's extension, checks the content against it, and
+// names the file itself, so Name never reaches a person.
 type Attachment struct {
 	Name        string
-	ContentType string // image/png or image/jpeg
+	ContentType string // image/png, image/jpeg or text/plain
 	Data        []byte
 }
 

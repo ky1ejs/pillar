@@ -1,5 +1,6 @@
 import Foundation
 import MailFeature
+import MailWeb
 import PillarStore
 import PillarSync
 import Testing
@@ -102,7 +103,7 @@ extension MailModelTests {
         // What the page's last measurement settles at: the signal decision 0176 put in place of a fixed 0.3 s.
         #expect(await within { !page.isMeasuring }, "\(fixture): the page never settled")
         let height = heights.last ?? 0
-        #expect(height > 20 && height < MailHeight.maximum, "\(fixture): height \(height)")
+        #expect(height > 20 && height < MailHeight.height(measured: .greatestFiniteMagnitude), "\(fixture): height \(height)")
 
         let view = page.webView.bounds.width
         let fits = "String(document.documentElement.scrollWidth <= window.innerWidth)"

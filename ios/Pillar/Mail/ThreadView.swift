@@ -1,5 +1,6 @@
 import ComposeFeature
 import MailFeature
+import MailWeb
 import PillarAvatars
 import PillarStore
 import PillarSync

@@ -1,3 +1,4 @@
+import PillarSync
 import Foundation
 import PillarService
 import os
@@ -95,7 +96,7 @@ final class PushRegistration {
 
     /// The system couldn't register (offline, or the build lacks the capability). The next launch asks again.
     func didFail(_ error: any Error) {
-        log.error("remote notification registration failed: \(String(describing: error), privacy: .public)")
+        log.error("remote notification registration failed: \(logDescription(of: error), privacy: .public)")
     }
 
     /// Sign-out: gives the token back and asks the service to forget this install. Returns at once; the call

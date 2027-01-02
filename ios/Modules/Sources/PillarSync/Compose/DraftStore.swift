@@ -273,7 +273,7 @@ public struct DraftStore: Sendable {
                 .write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             Logger(subsystem: "dev.kylejs.pillar", category: "compose")
-                .error("couldn't keep the draft: \(String(describing: error), privacy: .public)")
+                .error("couldn't keep the draft: \(logDescription(of: error), privacy: .public)")
         }
         let folders = (try? FileManager.default.contentsOfDirectory(
             at: attachmentsRoot, includingPropertiesForKeys: nil)) ?? []
