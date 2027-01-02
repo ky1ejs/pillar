@@ -7,9 +7,9 @@ import WebKit
 /// can show inline (`InlineImages.shownInline(in:)`), from the attachment cache. The cache reads a part from disk, or fetches
 /// it from Gmail once and keeps it (decision 0053). The web view itself never reaches the network for them.
 public struct MailImages: Sendable {
-    public let messageID: String
+    let messageID: String
     /// The parts a `cid:` URL may name: only those the HTML can show inline.
-    public let parts: [MessagePart]
+    let parts: [MessagePart]
     let cache: any AttachmentCaching
 
     public init(messageID: String, parts: [MessagePart], cache: any AttachmentCaching) {
@@ -41,7 +41,7 @@ public struct MailImages: Sendable {
 /// URL that names no part, or whose fetch fails, fails that image alone. Every other scheme is left to the web
 /// view's locks (decision 0054).
 @MainActor
-public final class MailImageSchemeHandler: NSObject, WKURLSchemeHandler {
+final class MailImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private let images: MailImages?
     /// Requests being answered, by the task WebKit gave. WebKit's `stop` removes one, after which it gets nothing.
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -49,16 +49,16 @@ public final class MailImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private var missedImage = false
 
     /// Whether every image asked for so far has arrived, but for those no retry would show.
-    public var hasEveryImage: Bool { !missedImage && running.isEmpty }
+    var hasEveryImage: Bool { !missedImage && running.isEmpty }
 
-    public init(images: MailImages?) {
+    init(images: MailImages?) {
         self.images = images
     }
 
     /// A new load of the mail, which asks for its images again.
-    public func begin() { missedImage = false }
+    func begin() { missedImage = false }
 
-    public func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
         let key = ObjectIdentifier(urlSchemeTask)
         let images = images
         running[key] = Task { [weak self] in
@@ -84,7 +84,7 @@ public final class MailImageSchemeHandler: NSObject, WKURLSchemeHandler {
         }
     }
 
-    public func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
         // The cache's fetch goes on without this request, so the part is on disk for the next time.
         running.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.cancel()
     }

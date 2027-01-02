@@ -178,6 +178,25 @@ struct MailModelTests {
         #expect(Set([offline, MailModel.message(for: GmailError.invalidResponse)]).count == 2)
     }
 
+    /// FR-25, decision 0162: none of the account's remote images stay on disk, and the pages kept of its mails are dropped.
+    @Test func eraseAllErasesTheRemoteImagesAndDropsTheKeptPages() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = RemoteImageCache(folder: folder)
+        let url = try #require(URL(string: "https://www.example.com/logo.png"))
+        try await cache.store(FakeGmailServer.logo, mimeType: "image/png", at: url, generation: cache.generation)
+        let mail = MailModel(
+            store: try MailStore.inMemory(), syncer: ScriptedSyncer(), attachments: FakeAttachmentCache(),
+            sender: FakeMailSender(), drafts: .temporary(), remoteImageCache: cache)
+        var drops = 0
+        mail.setKeptPagesHook { drops += 1 }
+
+        try await mail.eraseAll()
+
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(drops == 1)
+    }
+
     /// Unsent mail at sign-out, as `ComposeOpenerTests` checks it in the app with compose itself: both hooks run while
     /// the store and the draft are still whole, and before the sync is stopped.
     @Test func eraseAllCallsComposesHooksBeforeItErasesAnything() async throws {

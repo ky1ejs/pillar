@@ -3,7 +3,7 @@ import Testing
 @testable import MailWeb
 
 // The mail web view's rules that need no web view: where a link goes, what goes in front of a mail and what may load, and
-// the sums behind its height and zoom. ios/PillarTests/Mail/MailWebViewTests.swift has the page itself, on the iPhone.
+// the sums behind its height and zoom. Page/MailWebViewTests.swift has the page itself.
 struct MailNavigationTests {
     private let mail = URL(string: "about:blank")!
 

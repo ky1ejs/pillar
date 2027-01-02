@@ -275,7 +275,7 @@ struct MessageView: View {
                 MailWebView(
                     html: html, accessibilityID: ThreadView.ID.body(message.id),
                     images: MailImages(messageID: message.id, parts: item.bodyParts, cache: attachments),
-                    remoteImageCache: remoteImageCache
+                    remoteImageCache: remoteImageCache, open: { UIApplication.shared.open($0) }
                 ) {
                     footer(content)
                         .padding(.horizontal)

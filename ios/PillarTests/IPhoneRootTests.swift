@@ -1,10 +1,13 @@
 import Foundation
 import MailFeature
+import MailWeb
 import PillarAuth
 import PillarRoot
 import PillarStore
 import PillarSync
+import SwiftUI
 import Testing
+import WebKit
 @testable import Pillar
 
 /// The root as the iPhone app builds it. `PillarRootTests`, in the modules' tests, has the root alone.
@@ -113,23 +116,28 @@ struct IPhoneRootTests {
     /// Sign-out on the iPhone: the push registration ends, then compose closes, then the mail is erased, and with it the
     /// pages kept of the mails read last.
     @Test func signOutEndsPushThenComposeThenErasesTheMailAndItsPages() async throws {
-        // Loaded first: another test may change the push coordinator while this one waits.
-        let page = MailWebPage(open: { _ in })
-        try await page.load("<p>Hello</p>")
-        try #require(await waitUntil { page.isComplete })
         let coordinator = PushCoordinator.current
         defer { PushCoordinator.current = coordinator }
         let (root, push, keptPages) = PillarApp.makeRoot(
             arguments: ["--pillar-fake-auth=signed-in"], info: [:],
             environment: ProcessInfo.processInfo.environment, platform: .iPhone())
         let mail = root.mail
-        try mail.store.apply(.oneMail)
-        // Kept as its view does when it goes.
-        let key = KeptMailPages.Key(messageID: "m1", html: "<p>Hello</p>", parts: []), view = NSObject()
-        keptPages.show(page, for: key, owner: view)
-        keptPages.keep(page, for: key, owner: view, generation: keptPages.generation)
-        #expect(keptPages.messageIDs == ["m1"])
+        // At once: another test may change the push coordinator while this one waits.
         #expect(push != nil && PushCoordinator.current?.registration === push)
+        try mail.store.apply(.oneMail)
+        // A mail opened and closed leaves its page.
+        let host = try ImageHost()
+        host.window.rootViewController = UIHostingController(
+            rootView: MailWebView(html: "<p style='height:200px'>Hello</p>", accessibilityID: "m1", open: { _ in }) { EmptyView() }
+                .environment(\.keptMailPages, keptPages))
+        func webView(in view: UIView?) -> WKWebView? {
+            (view as? WKWebView) ?? view?.subviews.lazy.compactMap(webView).first
+        }
+        #expect(await waitUntil {
+            webView(in: host.window.rootViewController?.view).map { $0.bounds.height > 200 && !$0.isLoading } == true
+        })
+        host.close()
+        #expect(await waitUntil { keptPages.messageIDs == ["m1"] })
         let owed = "PillarPushRemovalOwed"
         UserDefaults.standard.set(false, forKey: owed)
         var closed = 0

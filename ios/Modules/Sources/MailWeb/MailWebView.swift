@@ -1,16 +1,8 @@
 import CryptoKit
-import MailWeb
 import PillarStore
 import PillarSync
 import SwiftUI
 import WebKit
-// Only the iPhone app builds this file. A macOS test target, PillarMacMailTests, builds it too, to run MailWebPageTests
-// without a simulator (PILLAR-379): what differs is in `#if os(macOS)`, and the iPhone's code is unchanged.
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
 
 /// One web view showing one mail's HTML, sized to its content (`MailHeight`) and zoomed out to fit its width
 /// (`MailWidth`). If WebKit's content process ends,
@@ -23,7 +15,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     var onHeight: ((CGFloat) -> Void)?
     /// The last height reported, nil until the page is measured.
     private(set) var height: CGFloat?
-    /// The scroll view's zoom at the load's first measurement, before the mail shows and a reader can pinch it.
+    /// The reader's zoom at the load's first measurement, before the mail shows and a reader can pinch it.
     private var openingScale: CGFloat?
     /// Called when the content process ends and the page won't load the mail again, so the caller can show the
     /// mail another way instead of leaving a blank view.
@@ -38,7 +30,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     weak var owner: AnyObject?
     /// Set while the page is kept with no view showing it (`KeptMailPages`): called if its content process ends.
     private var onKeptPageLost: (() -> Void)?
-    private var sizeObservation: NSKeyValueObservation?
+    private var layoutObservation: AnyObject?
     private var loading: [CheckedContinuation<Void, Never>] = []
     /// The mail as last loaded, to load again after the content process ends.
     private var html: String?
@@ -74,11 +66,11 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     private var measurementsUnderWay = 0
     #endif
 
-    /// `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
+    /// `open`: opens a tapped web link, in the browser. `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
     /// never load, or nil for the list the app ships (`TrackerHosts.txt`). `fetcher`: how approved remote images
     /// are fetched, or nil for the app's own (`RemoteImageFetcher`). `fetchSlots`: the places fetches wait for, or
     /// nil for the app's one set, which every page shares.
-    init(open: @escaping @MainActor (URL) -> Void = MailWebPage.openInBrowser, images: MailImages? = nil,
+    init(open: @escaping @MainActor (URL) -> Void, images: MailImages? = nil,
          trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
          fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil,
          now: @escaping () -> ContinuousClock.Instant = { .now }) {
@@ -96,10 +88,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
-        #if !os(macOS)
-        configuration.dataDetectorTypes = []
-        #endif
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 1), configuration: configuration)
+        webView = MailWebPlatform.makeWebView(
+            frame: CGRect(x: 0, y: 0, width: 320, height: 1), configuration: configuration)
         super.init()
         webView.navigationDelegate = self
         // Held weakly, as the controller holds its handlers for as long as the web view lives.
@@ -107,36 +97,8 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             WeakScriptMessageHandler(self), contentWorld: .defaultClient, name: MailHeight.parsedMessage)
         configuration.userContentController.addScriptMessageHandler(
             RemoteImageCheck(self), contentWorld: .defaultClient, name: RemoteImages.messageName)
-        #if os(macOS)
-        // Not the iPhone's code: macOS's web view has no scroll view to stop or watch. Its page is light, as on the
-        // iPhone, and a new frame stands in for a new content size, so it is measured again at a new width.
-        webView.appearance = NSAppearance(named: .aqua)
-        webView.underPageBackgroundColor = .white
-        frameObservation = FrameObservation(of: webView) { [weak self] in self?.contentChanged() }
-        #else
-        // The thread's scroll view scrolls; the mail is as tall as its content and never scrolls inside.
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.bounces = false
-        webView.scrollView.showsVerticalScrollIndicator = false
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.isOpaque = true
-        webView.backgroundColor = .white
-        webView.scrollView.backgroundColor = .white
-        webView.overrideUserInterfaceStyle = .light
-        // A new content size is WebKit's sign it has laid the page out again, such as at a new width.
-        sizeObservation = webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.contentChanged() }
-        }
-        #endif
+        layoutObservation = MailWebPlatform.observeLayout(of: webView) { [weak self] in self?.contentChanged() }
     }
-
-    #if os(macOS)
-    private var frameObservation: FrameObservation?
-
-    static func openInBrowser(_ url: URL) { NSWorkspace.shared.open(url) }
-    #else
-    static func openInBrowser(_ url: URL) { UIApplication.shared.open(url) }
-    #endif
 
     /// Loads `html` with the https images the check approves and nothing else remote, and returns once the page
     /// has loaded, approved images and all. Throws, loading nothing, if the tracker list can't be read or the
@@ -164,12 +126,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     /// Undoes the reader's pinch zoom, so the mail opens again as a new page would. `pageZoom`, which fits a wide mail
     /// to the view, stays.
     func undoReaderZoom() {
-        #if !os(macOS)
-        let scrollView = webView.scrollView
-        guard let openingScale, scrollView.zoomScale != openingScale || scrollView.contentOffset != .zero else { return }
-        scrollView.setZoomScale(openingScale, animated: false)
-        scrollView.contentOffset = .zero
-        #endif
+        if let openingScale { MailWebPlatform.undoReaderZoom(of: webView, to: openingScale) }
     }
 
     private func show(_ html: String) async throws {
@@ -190,6 +147,10 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         let hold = remoteImages.begin(trackers: trackers)
         inlineImages.begin()
         controller.removeAllUserScripts()
+        if let script = MailWebPlatform.pageScript {
+            controller.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         // Restore the viewport before the image check reads layout, and before the parsed message measures it.
         controller.addUserScript(WKUserScript(
             source: MailHTML.viewport, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
@@ -354,9 +315,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             guard this == measurement, let measured = (value as? NSNumber)?.doubleValue else { return }
             let height = MailHeight.height(measured: measured * webView.pageZoom)
             self.height = height
-            #if !os(macOS)
-            openingScale = openingScale ?? webView.scrollView.zoomScale
-            #endif
+            openingScale = openingScale ?? MailWebPlatform.readerZoom(of: webView)
             onHeight?(height)
         }
     }
@@ -373,7 +332,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
         finishLoading()
     }
 
-    /// iOS ended WebKit's content process, and the page is gone: load the mail again, rule list first.
+    /// The system ended WebKit's content process, and the page is gone: load the mail again, rule list first.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         finishLoading()
         if let onKeptPageLost {
@@ -445,41 +404,18 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-#if os(macOS)
-/// Watches a view's frame for its page, and stops watching when the page lets it go, as the iPhone's
-/// `NSKeyValueObservation` does. Notification center keeps a block's registration until it is removed, so dropping
-/// the token alone would leave one behind for each page.
-private final class FrameObservation {
-    private let token: any NSObjectProtocol
-
-    @MainActor
-    init(of view: NSView, onChange: @escaping @MainActor @Sendable () -> Void) {
-        view.postsFrameChangedNotifications = true
-        token = NotificationCenter.default.addObserver(
-            forName: NSView.frameDidChangeNotification, object: view, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { onChange() }
-        }
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(token)
-    }
-}
-#endif
-
-#if !os(macOS)
 /// A message's HTML body in the thread: a web view with scripts off, https images that aren't likely tracking
 /// pixels loaded through the app, and all other remote content blocked, as tall as the mail. Shows the mail as plain text instead if the web view
 /// can't be made safe, or has stopped loading the mail after its content process ended too often.
-struct MailWebView<Footer: View>: View {
-    let html: String
-    let accessibilityID: String
-    /// Where its `cid:` images come from (FR-27), or nil to show none.
-    var images: MailImages?
-    var remoteImageCache: RemoteImageCache?
-    @ViewBuilder var footer: () -> Footer
+public struct MailWebView<Footer: View>: View {
+    private let html: String
+    private let accessibilityID: String
+    private let images: MailImages?
+    private let remoteImageCache: RemoteImageCache?
+    private let open: @MainActor (URL) -> Void
+    private let footer: () -> Footer
     @Environment(\.keptMailPages) private var keptPages
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var measuredHeight: CGFloat?
     @State private var reopened = ReopenedMailPage()
     @State private var failed = false
@@ -489,11 +425,26 @@ struct MailWebView<Footer: View>: View {
     var onFallbackShown: ((String) -> Void)?
     #endif
 
-    private var pageKey: KeptMailPages.Key {
-        KeptMailPages.Key(messageID: images?.messageID ?? accessibilityID, html: html, parts: images?.parts ?? [])
+    /// `images`: where the mail's `cid:` images come from (FR-27), or nil to show none. `open`: opens a tapped web link in
+    /// the browser. A page kept and shown again goes on using the one it was made with.
+    public init(
+        html: String, accessibilityID: String, images: MailImages? = nil, remoteImageCache: RemoteImageCache? = nil,
+        open: @escaping @MainActor (URL) -> Void, @ViewBuilder footer: @escaping () -> Footer
+    ) {
+        self.html = html
+        self.accessibilityID = accessibilityID
+        self.images = images
+        self.remoteImageCache = remoteImageCache
+        self.open = open
+        self.footer = footer
     }
 
-    var body: some View {
+    private var pageKey: KeptMailPages.Key {
+        KeptMailPages.Key(
+            messageID: images?.messageID ?? accessibilityID, html: html, parts: images?.parts ?? [], textSize: textSize)
+    }
+
+    public var body: some View {
         // A kept page's height is known before its view is made, so the view starts at its full size.
         let height = measuredHeight ?? reopened.height(of: pageKey, in: keptPages)
         VStack(alignment: .leading, spacing: 6) {
@@ -512,7 +463,7 @@ struct MailWebView<Footer: View>: View {
                 // shows its footer together, even when the mail is still waiting for its images.
                 MailWebRepresentable(
                     html: html, accessibilityID: accessibilityID, images: images,
-                    remoteImageCache: remoteImageCache, keptPages: keptPages, pageKey: pageKey, reopened: reopened,
+                    remoteImageCache: remoteImageCache, open: open, keptPages: keptPages, pageKey: pageKey, reopened: reopened,
                     height: $measuredHeight, failed: $failed)
                     .frame(height: height ?? 28)
                     .opacity(height == nil ? 0 : 1)
@@ -533,7 +484,7 @@ struct MailWebView<Footer: View>: View {
 
 /// The kept page a `MailWebView` reopens with, taken once, when its body first asks for the height.
 @MainActor
-private final class ReopenedMailPage {
+final class ReopenedMailPage {
     private var asked = false
     private var page: MailWebPage?
     private var height: CGFloat?
@@ -554,7 +505,9 @@ private final class ReopenedMailPage {
     }
 }
 
-private struct MailWebRepresentable: UIViewRepresentable {
+/// The page in a SwiftUI view. Each platform's file makes it that platform's representable, over these.
+@MainActor
+struct MailWebRepresentable {
     /// The page the view shows, and what `KeptMailPages` needs to keep it afterwards.
     @MainActor
     final class Coordinator {
@@ -578,6 +531,7 @@ private struct MailWebRepresentable: UIViewRepresentable {
     let accessibilityID: String
     let images: MailImages?
     let remoteImageCache: RemoteImageCache?
+    let open: @MainActor (URL) -> Void
     let keptPages: KeptMailPages?
     let pageKey: KeptMailPages.Key
     let reopened: ReopenedMailPage
@@ -587,33 +541,31 @@ private struct MailWebRepresentable: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         // The second look is for a view made again in the same thread, such as one scrolled back into it.
         let kept = reopened.claim() ?? keptPages?.take(pageKey)
-        return Coordinator(page: kept ?? MailWebPage(images: images, remoteImageCache: remoteImageCache),
+        return Coordinator(page: kept ?? MailWebPage(open: open, images: images, remoteImageCache: remoteImageCache),
                            isReopened: kept != nil, key: pageKey, keptPages: keptPages)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let page = context.coordinator.page
-        page.webView.accessibilityIdentifier = accessibilityID
+    func makeWebView(_ coordinator: Coordinator) -> WKWebView {
+        let page = coordinator.page
+        MailWebPlatform.setAccessibilityID(accessibilityID, of: page.webView)
         page.onHeight = { height = $0 }
         let html = html, failed = $failed
         page.onGiveUp = { failed.wrappedValue = true }
-        if context.coordinator.isReopened { return page.webView }
+        if coordinator.isReopened { return page.webView }
         Task {
             do { try await page.load(html) } catch { failed.wrappedValue = true }
         }
         return page.webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        let coordinator = context.coordinator
+    func update(_ coordinator: Coordinator) {
         // A closing thread's page may be in the thread opened after it by now.
         guard coordinator.keptPages == nil || coordinator.page.owner === coordinator else { return }
         coordinator.page.onHeight = { height = $0 }
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    static func dismantle(_ coordinator: Coordinator) {
         coordinator.keptPages?.keep(coordinator.page, for: coordinator.key, owner: coordinator,
                                     generation: coordinator.generation)
     }
 }
-#endif

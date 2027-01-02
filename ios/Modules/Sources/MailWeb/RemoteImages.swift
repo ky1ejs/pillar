@@ -13,14 +13,14 @@ import PillarSync
 extension RemoteImages {
     /// The app's URL scheme for approved remote images. A URL in it has no authority, as `cid:` has none, so the
     /// content rule list lets it through, and the policy's `img-src` names it.
-    public static let scheme = "pillar-image"
+    static let scheme = "pillar-image"
 
     /// The name of the message the check posts its references on, and gets the tokens back from.
-    public static let messageName = "pillarImages"
+    static let messageName = "pillarImages"
 
     /// A remote image reference the check found in the mail.
-    public struct Reference: Equatable, Sendable {
-        public enum Kind: Equatable, Sendable {
+    struct Reference: Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
             /// An `<img>`, an `<input type="image">` or an `<svg>` `<image>`, judged by 0063's rules. `urls` are its
             /// `src` (or `href`), then each `srcset` candidate.
             case image(hidden: Bool, width: Double?, height: Double?, sources: [Int])
@@ -31,17 +31,17 @@ extension RemoteImages {
             case url
         }
 
-        public let kind: Kind
+        let kind: Kind
         /// Each URL as WebKit resolved it, or nil where it couldn't be.
         let urls: [URL?]
     }
 
     /// What the page does with one reference.
-    public struct Decision: Equatable, Sendable {
+    struct Decision: Equatable, Sendable {
         /// A likely tracking pixel: the script takes it out of loading and showing (no broken-image mark, no alt text).
-        public let isPixel: Bool
+        let isPixel: Bool
         /// For each of the reference's URLs, the one to fetch, or nil where it stays blocked.
-        public let allowed: [URL?]
+        let allowed: [URL?]
     }
 
     /// 0063's rules on the references. An image is a likely tracking pixel when it is declared tiny (width and
@@ -49,7 +49,7 @@ extension RemoteImages {
     /// tracker host; a `<picture>`'s `<img>` also when any of its sources is declared tiny, since WebKit lays the
     /// `<img>` out at the size of the source it picks. A pixel's `<picture>` sources load nothing either. Every
     /// other URL loads if it is allowed.
-    public static func decide(_ references: [Reference], trackers: TrackerHosts) -> [Decision] {
+    static func decide(_ references: [Reference], trackers: TrackerHosts) -> [Decision] {
         let tiny: (Double?) -> Bool = { $0.map { $0 <= 1 } ?? false }
         let declaredTiny = { (width: Double?, height: Double?) in
             (tiny(width) && (tiny(height) || height == nil)) || (tiny(height) && width == nil)
@@ -79,7 +79,7 @@ extension RemoteImages {
 
     /// The references in the check's message: an array with one object per reference. Anything that isn't one
     /// reads as a reference with no URLs, so the answer stays aligned with what the script sent.
-    public static func references(from body: Any) -> [Reference] {
+    static func references(from body: Any) -> [Reference] {
         guard let list = body as? [Any] else { return [] }
         return list.map { item in
             let object = item as? [String: Any] ?? [:]
@@ -118,7 +118,7 @@ extension RemoteImages {
     /// clamps and works it out, so `calc(0)` and `-1` count), or `visibility` hidden or collapse where its parent's
     /// isn't, whether from its inline style, a presentation attribute or a style sheet rule, or where the image's
     /// own inline style or attribute declares it, whatever its parent's; or the `hidden` attribute.
-    public static func script(hold: String) -> String {
+    static func script(hold: String) -> String {
         let constants = "const handler = window.webkit.messageHandlers.\(messageName);"
             + "const scheme = '\(scheme):'; const holdToken = '\(hold)';"
         return "(async () => {" + constants + checkBody + "})().finally(() => { " + MailHeight.parsedScript + " })"

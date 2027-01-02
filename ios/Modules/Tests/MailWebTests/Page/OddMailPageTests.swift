@@ -1,17 +1,44 @@
+import Foundation
+import GRDB
+import PillarStore
+import PillarSync
+import Testing
+import WebKit
+@testable import MailWeb
+
+/// Mails synced from the fake Gmail, in the web view. `OddMailTests`, in the app's tests, has what the thread makes of them.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct OddMailPageTests {
+    private struct Token: AccessTokenProvider {
+        func accessToken() async throws -> String { "fixture-token" }
+    }
+
+    private func synced(_ mode: FakeGmailServer.Mode) async throws -> (store: MailStore, client: GmailClient) {
+        let client = GmailClient(tokens: Token(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(mode))
+        let store = try MailStore.inMemory()
+        try await SyncEngine(client: client, store: store).sync()
+        return (store, client)
+    }
+
+    /// The thread's one message.
+    private func item(_ threadID: String, in store: MailStore) async throws -> ThreadMessage {
+        var threads = MailStore.threadMessages(id: threadID).values(in: store.reader).makeAsyncIterator()
+        let messages = try #require(try await threads.next())
+        try #require(messages.count == 1, "\(threadID): \(messages.count) messages")
+        return messages[0]
+    }
+
     /// FR-27 with the fake Gmail offline: the newsletter's inline logo isn't on disk and can't be fetched, so it
     /// stays empty while the rest of the mail renders. The next time the message opens with a connection, the
     /// cache fetches it and it shows.
     @Test func anInlineImageShowsTheNextTimeItsMessageOpensOnline() async throws {
-        let client = GmailClient(
-            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
         defer { FakeGmailServer.serve(.offline) }
-        let store = try MailStore.inMemory()
-        try await SyncEngine(client: client, store: store).sync()
+        let (store, client) = try await synced(.fixture)
         let folder = FileManager.default.temporaryDirectory.appending(path: "InlineImage-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let cache = try AttachmentCaches.live(store: store, client: client, folder: folder)
-        let thread = openThread("t-news", in: store, attachments: cache)
-        let item = try #require(thread.messages.first)
+        let item = try await item("t-news", in: store)
         guard case .html(let html) = MessageContent(item).body else {
             Issue.record("The newsletter has no HTML body")
             return
@@ -41,8 +68,8 @@
     /// A mail with no HTML body shows its text or its attachment list instead, as checked above.
     @Test(arguments: OddMail.fixtures)
     func everyOddMailRendersInTheWebView(fixture: OddMail.Fixture) async throws {
-        let store = try await oddMailStore()
-        let item = try item(fixture, in: store)
+        defer { FakeGmailServer.serve(.offline) }
+        let item = try await item(fixture.threadID, in: try await synced(.oddMail).store)
         guard case .html(let html) = MessageContent(item).body else {
             let content = MessageContent(item)
             if case .plain(let text) = content.body { #expect(!text.isEmpty) } else { #expect(!content.attachments.isEmpty) }
@@ -61,23 +88,25 @@
         }
         host.show(page.webView)
         try await page.load(html)
-        #expect(await within { (heights.last ?? 0) > 20 }, "\(fixture): heights \(heights)")
+        #expect(await waitUntil { (heights.last ?? 0) > 20 }, "\(fixture): heights \(heights)")
         // What the page's last measurement settles at: the signal decision 0176 put in place of a fixed 0.3 s.
-        #expect(await within { !page.isMeasuring }, "\(fixture): the page never settled")
+        #expect(await waitUntil { !page.isMeasuring }, "\(fixture): the page never settled")
         let height = heights.last ?? 0
         #expect(height > 20 && height < MailHeight.height(measured: .greatestFiniteMagnitude), "\(fixture): height \(height)")
 
         let view = page.webView.bounds.width
         let fits = "String(document.documentElement.scrollWidth <= window.innerWidth)"
         #expect(try await page.run(fits) == "true", "\(fixture) is wider than its viewport")
+        #if os(iOS)
         // The scroll view takes a new zoom's size a frame or more after WebKit's page has it: wait until it is the
         // page's own width at the page's zoom, or the view's where that is narrower, then check it.
         let pageWidth = Double(try await page.run("String(document.documentElement.scrollWidth)")) ?? 0
         let laidOut = max(view, CGFloat(pageWidth) * page.webView.pageZoom)
-        #expect(await within { abs(page.webView.scrollView.contentSize.width - laidOut) < 2 },
+        #expect(await waitUntil { abs(page.webView.scrollView.contentSize.width - laidOut) < 2 },
                 "\(fixture): content \(page.webView.scrollView.contentSize.width), page \(laidOut)")
         #expect(page.webView.scrollView.contentSize.width <= view + 1,
                 "\(fixture): content \(page.webView.scrollView.contentSize.width) in a view \(view) wide")
+        #endif
         switch fixture.number {
         case 16:
             // The table's last column is on screen, at a zoom that fits 900 pixels into the view.
@@ -99,15 +128,4 @@
             #expect(page.webView.pageZoom == 1, "\(fixture) was zoomed to \(page.webView.pageZoom)")
         }
     }
-}
-
-/// Whether `condition` holds within 30 seconds, checked every hundredth of a second, so it returns as soon as it does.
-@MainActor
-private func within(_ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while ContinuousClock.now < deadline {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return condition()
 }

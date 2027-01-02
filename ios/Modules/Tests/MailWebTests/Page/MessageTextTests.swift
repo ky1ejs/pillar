@@ -1,9 +1,8 @@
 import Foundation
-import MailWeb
 import PillarSync
 import Testing
+@testable import MailWeb
 
-/// On the iPhone and not in the module's tests: the Mac's detector gives a bare `www.` address https, the iPhone's http.
 struct MessageTextTests {
     /// PILLAR-252: web addresses in plain text are links, and nothing else is: the app opens no other link from a mail.
     @Test func webAddressesInPlainTextAreLinks() {
@@ -15,7 +14,12 @@ struct MessageTextTests {
             run.link.map { (String(linked[run.range].characters), $0.absoluteString) }
         }
         #expect(links.map(\.0) == ["https://tasks.example.com/a/B-7", "www.example.com"])
+        // The Mac's detector gives a bare `www.` address https, the iPhone's http.
+        #if os(macOS)
+        #expect(links.map(\.1) == ["https://tasks.example.com/a/B-7", "https://www.example.com"])
+        #else
         #expect(links.map(\.1) == ["https://tasks.example.com/a/B-7", "http://www.example.com"])
+        #endif
         #expect(MessageText.linked("No links here.").runs.allSatisfy { $0.link == nil })
     }
 }

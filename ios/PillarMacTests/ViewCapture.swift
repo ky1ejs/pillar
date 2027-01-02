@@ -33,8 +33,9 @@ func capture(
     try keep(image(of: window), named: name)
 }
 
+/// What `capture` does with an image, for a test that draws its own.
 @MainActor
-private func keep(_ image: NSBitmapImageRep, named name: String) throws {
+func keep(_ image: NSBitmapImageRep, named name: String) throws {
     let png = try #require(image.representation(using: .png, properties: [:]))
     Attachment.record(png, named: "\(name).png")
     // The sandbox lets the app write only in its own container, so scripts/test-mac hands it an open file.
