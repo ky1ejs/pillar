@@ -118,21 +118,7 @@ struct MainView: View {
             InboxView(mail: mail, accountID: auth.mailAccountID,
                       onRefresh: pullToRefresh, onGrantAccess: grantGmailAccess, onReply: startReply,
                       onCompose: startCompose)
-                .safeAreaInset(edge: .bottom) {
-                    if !mail.outgoingNotes.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(mail.outgoingNotes, id: \.self) { note in
-                                Label(note, systemImage: "tray")
-                            }
-                        }
-                        .font(.footnote)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.bar)
-                        .accessibilityIdentifier("outgoing-mail-status")
-                    }
-                }
+                .safeAreaInset(edge: .bottom) { OutgoingMailNotes(mail: mail) }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Settings", systemImage: "gearshape") { showsSettings = true }

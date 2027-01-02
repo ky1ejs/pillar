@@ -9,6 +9,7 @@ struct PillarMacApp: App {
     @Environment(\.openWindow) private var openWindow
     @State private var session: AppSession
     @State private var mail: MailModel
+    @State private var schedule: SyncSchedule
     // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
     @State private var network: NetworkMonitor
 
@@ -18,27 +19,33 @@ struct PillarMacApp: App {
             environment: ProcessInfo.processInfo.environment, platform: .mac())
         _session = State(initialValue: root.session)
         _mail = State(initialValue: root.mail)
-        _network = State(initialValue: Self.makeNetworkMonitor(session: root.session))
+        let schedule = SyncSchedule(session: root.session, mail: root.mail)
+        _schedule = State(initialValue: schedule)
+        _network = State(initialValue: Self.makeNetworkMonitor(schedule: schedule))
     }
 
     var body: some Scene {
         // Never a second copy. Closing it quits the app, unless Settings is open: the Dock icon and Window menu then reopen it.
         Window("Pillar", id: "main") {
-            MainWindowView(session: session, mail: mail)
+            MainWindowView(session: session, mail: mail, schedule: schedule)
                 .onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
         }
         .defaultSize(width: 1100, height: 720)
-        .commands { CommandGroup(before: .singleWindowList) { Button("Main Window") { openWindow(id: "main") } } }
+        .commands {
+            MailboxCommands(schedule: schedule)
+            CommandGroup(before: .singleWindowList) { Button("Main Window") { openWindow(id: "main") } }
+        }
         Settings {
             SettingsView(session: session, mail: mail)
         }
     }
 
-    /// Tries Google and the mail service again for the session when the network comes back. It syncs no mail.
+    /// Tries Google and the mail service again for the session when the network comes back, and syncs, which sends what
+    /// was queued meanwhile, as the iPhone's does.
     static func makeNetworkMonitor(
-        session: AppSession, watchPaths: NetworkMonitor.WatchPaths = NetworkMonitor.watchSystemPaths
+        schedule: SyncSchedule, watchPaths: NetworkMonitor.WatchPaths = NetworkMonitor.watchSystemPaths
     ) -> NetworkMonitor {
-        NetworkMonitor(watchPaths: watchPaths) { await session.auth.resume() }
+        NetworkMonitor(watchPaths: watchPaths) { await schedule.resume() }
     }
 
     /// The app's root. A sign-out erases the mail and its files through it, as on the iPhone, and has nothing of the Mac's

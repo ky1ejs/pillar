@@ -8,7 +8,16 @@ import SwiftUI
 struct MainWindowView: View {
     let session: AppSession
     let mail: MailModel
+    @State private var schedule: SyncSchedule
     @Environment(\.scenePhase) private var scenePhase
+
+    /// - Parameter schedule: what starts the window's syncs after its first (`SyncSchedule`). The app passes its own, which
+    ///   its menu and network monitor use too; a window made without one has one of its own.
+    init(session: AppSession, mail: MailModel, schedule: SyncSchedule? = nil) {
+        self.session = session
+        self.mail = mail
+        _schedule = State(initialValue: schedule ?? SyncSchedule(session: session, mail: mail))
+    }
 
     /// The smallest the window gets, with room for the three columns.
     nonisolated static let minimumSize = CGSize(width: 800, height: 500)
@@ -33,9 +42,12 @@ struct MainWindowView: View {
             // Companies in the inbox are looked up only while the app is in use (decision 0157).
             mail.domainIcons?.isActive = scenePhase == .active
         }
-        // Tries the sign-in again when the app comes forward, as Settings says. The window's phase can stay active throughout.
+        // Tries the sign-in again when the app comes forward, as Settings says, and syncs once it has a session. The window's
+        // phase can stay active throughout.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await auth.resume() }
+            let syncs = schedule.takeWasInactive()
+            Task { await schedule.resume(syncing: syncs) }
         }
+        .modifier(SyncsWhileOpen(schedule: schedule))
     }
 }

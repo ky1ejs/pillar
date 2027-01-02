@@ -14,11 +14,15 @@ enum InboxStateID {
 public struct InboxPlaceholder: View {
     let mail: MailModel
     let onGrantAccess: (() async -> Void)?
+    let onRetry: () async -> Void
 
-    /// - Parameter onGrantAccess: asks Google again for access to Gmail, then syncs; nil offers no button for it.
-    public init(mail: MailModel, onGrantAccess: (() async -> Void)?) {
+    /// - Parameters:
+    ///   - onGrantAccess: asks Google again for access to Gmail, then syncs; nil offers no button for it.
+    ///   - onRetry: what Try Again does; nil only syncs.
+    public init(mail: MailModel, onGrantAccess: (() async -> Void)?, onRetry: (() async -> Void)? = nil) {
         self.mail = mail
         self.onGrantAccess = onGrantAccess
+        self.onRetry = onRetry ?? { await mail.refresh() }
     }
 
     public var body: some View {
@@ -55,7 +59,7 @@ public struct InboxPlaceholder: View {
         if mail.offersGmailAccess, let onGrantAccess {
             GrantAccessButton(action: onGrantAccess).buttonStyle(.borderedProminent)
         }
-        Button("Try Again") { Task { await mail.refresh() } }
+        Button("Try Again") { Task { await onRetry() } }
             .accessibilityIdentifier(InboxStateID.retry)
     }
 }
@@ -65,15 +69,20 @@ public struct InboxSyncNote: View {
     let note: String
     let offersGmailAccess: Bool
     let onGrantAccess: (() async -> Void)?
+    let onRetry: (() async -> Void)?
 
     /// - Parameters:
     ///   - note: `MailModel.syncNote`.
     ///   - offersGmailAccess: `MailModel.offersGmailAccess`.
     ///   - onGrantAccess: as `InboxPlaceholder`'s.
-    public init(note: String, offersGmailAccess: Bool, onGrantAccess: (() async -> Void)?) {
+    ///   - onRetry: syncs again; nil offers no "Try Again", as on the iPhone, whose inbox pulls to refresh.
+    public init(
+        note: String, offersGmailAccess: Bool, onGrantAccess: (() async -> Void)?, onRetry: (() async -> Void)? = nil
+    ) {
         self.note = note
         self.offersGmailAccess = offersGmailAccess
         self.onGrantAccess = onGrantAccess
+        self.onRetry = onRetry
     }
 
     public var body: some View {
@@ -83,6 +92,10 @@ public struct InboxSyncNote: View {
             .accessibilityIdentifier(InboxStateID.syncError)
         // Over cached mail the note stands in for the placeholder, so it carries the placeholder's action.
         if offersGmailAccess, let onGrantAccess { GrantAccessButton(action: onGrantAccess) }
+        if let onRetry {
+            Button("Try Again") { Task { await onRetry() } }
+                .accessibilityIdentifier(InboxStateID.retry)
+        }
     }
 }
 
@@ -92,5 +105,31 @@ private struct GrantAccessButton: View {
     var body: some View {
         Button("Give Pillar Access to Gmail") { Task { await action() } }
             .accessibilityIdentifier(InboxStateID.grantAccess)
+    }
+}
+
+/// What the outbox says over the mail: queued, awaiting confirmation or refused (`MailModel.outgoingNotes`). Nothing
+/// while the outbox has none.
+public struct OutgoingMailNotes: View {
+    let mail: MailModel
+
+    public init(mail: MailModel) {
+        self.mail = mail
+    }
+
+    public var body: some View {
+        if !mail.outgoingNotes.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(mail.outgoingNotes, id: \.self) { note in
+                    Label(note, systemImage: "tray")
+                }
+            }
+            .font(.footnote)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .accessibilityIdentifier("outgoing-mail-status")
+        }
     }
 }

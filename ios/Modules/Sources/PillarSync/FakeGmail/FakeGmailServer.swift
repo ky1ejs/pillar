@@ -88,6 +88,9 @@ public final class FakeGmailServer: Sendable {
 
     /// The server the protocol answers from. One per process.
     fileprivate static let current = Mutex<FakeGmailServer?>(nil)
+    /// Names the session a request came from, and the last one `start` returned.
+    private static let sessionHeader = "X-Fake-Session"
+    private static let lastSession = Mutex(0)
 
     let mode: Mode
     private let historyCalls = Mutex(0)
@@ -110,15 +113,25 @@ public final class FakeGmailServer: Sendable {
         self.mode = mode
     }
 
-    /// Starts serving `mode`, and returns a session whose requests reach it.
+    /// Starts serving `mode`, and returns a session whose requests reach it. Those of the sessions it returned before fail
+    /// as with no network from now on, so what a test's app still does as it ends is never in the next test's requests.
     public static func start(_ mode: Mode) -> URLSession {
+        let session = lastSession.withLock { last in
+            last += 1
+            return last
+        }
         serve(mode)
         let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpAdditionalHeaders = [sessionHeader: String(session)]
         configuration.protocolClasses = [FakeGmailProtocol.self]
         return URLSession(configuration: configuration)
     }
 
-    /// Serves `mode` from now on, to every session `start` returned, as a launch on it would: from a fresh server,
+    fileprivate static func answers(_ request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: sessionHeader) == String(lastSession.withLock { $0 })
+    }
+
+    /// Serves `mode` from now on, to the session `start` returned last, as a launch on it would: from a fresh server,
     /// whose syncs count from the first. A UI test's scenario switch calls it. Answers the old server still held
     /// go out, so no request is left waiting.
     public static func serve(_ mode: Mode) {
@@ -187,7 +200,16 @@ public final class FakeGmailServer: Sendable {
         }
     }
 
+    private let requestedPaths = Mutex<[String]>([])
+
+    /// The path of every request the current server has had, in order, each counted when it arrives, whether or not the
+    /// mode answers it: what Gmail's quota counts.
+    public static var requests: [String] {
+        current.withLock { $0 }?.requestedPaths.withLock { $0 } ?? []
+    }
+
     fileprivate func record(_ path: String) {
+        requestedPaths.withLock { $0.append(path) }
         if mode == .snoozeMutationHeld, path.hasSuffix("/modify") {
             snoozeMutations.withLock { $0.arrived += 1 }
         }
@@ -869,6 +891,10 @@ final class FakeGmailProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let server = FakeGmailServer.current.withLock({ $0 }), let url = request.url else { return }
+        guard FakeGmailServer.answers(request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let root = FakeGmailServer.baseURL.path()
         let path = String(url.path().dropFirst(root.count))
         let query = Dictionary(

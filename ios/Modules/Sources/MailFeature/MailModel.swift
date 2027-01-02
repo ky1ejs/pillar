@@ -78,7 +78,11 @@ public final class MailModel {
     public private(set) var threads: [InboxThread] = []
     public private(set) var userLabels: [Label] = []
     /// Why the last sync failed, until one succeeds.
-    private var syncFailure: (any Error)?
+    private var syncFailure: (any Error)? {
+        didSet { quiet = syncFailure.map(Self.quiet(after:)) ?? .zero }
+    }
+    /// How much longer `MailSyncTimer` leaves Gmail alone after the last failure.
+    @ObservationIgnored private var quiet = Duration.zero
     /// Whether the store holds a finished sync, so an empty inbox means no mail rather than mail still to come.
     private(set) var hasSynced: Bool
     private(set) var syncsRunning = 0
@@ -144,6 +148,30 @@ public final class MailModel {
     }
 
     var isSyncing: Bool { syncsRunning > 0 }
+    #if DEBUG
+    /// For the apps' tests: no sync runs, so the timer's next interval starts one. The store says a sync has finished before
+    /// `refresh()` has returned.
+    public var isIdle: Bool { !isSyncing }
+    #endif
+
+    /// How long a sync that failed with `error` keeps the timer from asking again. What Gmail or Google refused, a rate
+    /// limit as much as a session or a scope, has seldom changed a minute later, so it gets the queue's longest wait, or the
+    /// `Retry-After` Gmail gave if that is longer. With no connection nothing reached Gmail, and the next interval asks.
+    private static func quiet(after error: any Error) -> Duration {
+        switch error {
+        case is URLError, AccessTokenError.refreshUnavailable: .zero
+        case GmailError.http(_, let reason?): max(.seconds(SyncEngine.longestRetryDelay), reason.retryAfter ?? .zero)
+        default: .seconds(SyncEngine.longestRetryDelay)
+        }
+    }
+
+    /// Whether the timer may sync as an interval ends. One that ends in the quiet after a refusal counts towards it
+    /// instead, so Gmail is never asked early. A sync that works ends the quiet, whoever asked for it.
+    func maySyncAfter(_ interval: Duration) -> Bool {
+        guard quiet > .zero else { return true }
+        quiet -= interval
+        return false
+    }
 
     /// Whether the store holds mail to show, or a finished sync of an empty inbox. The inbox shows from it at
     /// launch without waiting for sign-in's restore (NFR-2).

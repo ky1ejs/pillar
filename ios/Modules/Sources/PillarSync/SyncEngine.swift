@@ -44,6 +44,10 @@ public actor SyncEngine {
 
     private typealias Waiter = CheckedContinuation<Outcome, any Error>
 
+    /// The longest the queue waits before it tries an edit again, in seconds. The timer leaves a Gmail that refuses a sync
+    /// alone for as long (`MailSyncTimer`).
+    public static let longestRetryDelay: TimeInterval = 300
+
     private let client: GmailClient
     private let accountID: (@MainActor @Sendable () -> String?)?
     private let store: MailStore
@@ -319,7 +323,7 @@ public actor SyncEngine {
                     }
                 } catch {
                     try Task.checkCancellation()
-                    let delay = min(300, 5 * pow(2, Double(min(next.attempts, 6))))
+                    let delay = min(Self.longestRetryDelay, 5 * pow(2, Double(min(next.attempts, 6))))
                     try store.recordSnoozeServiceRetry(next, accountID: accountID,
                                                        retryAt: archiveNow().addingTimeInterval(delay))
                     log.error("snooze delivery or Gmail refresh remains queued")
@@ -640,7 +644,7 @@ public actor SyncEngine {
         case .retry:
             let now = archiveNow()
             for archive in archives {
-                let delay = min(300, 5 * pow(2, Double(min(archive.attempts, 6))))
+                let delay = min(Self.longestRetryDelay, 5 * pow(2, Double(min(archive.attempts, 6))))
                 try store.recordArchiveFailure(ids: [archive.id], accountID: accountID,
                                                retryAt: now.addingTimeInterval(delay))
             }
