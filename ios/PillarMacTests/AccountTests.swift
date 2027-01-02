@@ -231,7 +231,7 @@ extension MacRootTests {
                 try await capture(
                     MainWindowView(session: root.session, mail: root.mail).environment(\.appearsActive, true),
                     named: "window-\(name)-\(suffix)", size: Self.windowSize, appearance: appearance
-                ) {
+                ) { _ in
                     // A window that is signed in syncs as it shows, and says what failed once that ends.
                     if case .failed = root.mail.content { true } else { !root.session.auth.isSignedIn }
                 }

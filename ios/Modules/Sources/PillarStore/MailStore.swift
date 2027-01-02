@@ -390,11 +390,16 @@ public final class MailStore: Sendable {
         guard !isUnavailableFallback else { throw CocoaError(.fileWriteUnknown) }
         let labelID: String
         let add: Bool
+        var visibleMessageIDs: Set<String>?
         switch edit {
         case .archive:
             (labelID, add) = (Label.inboxID, false)
         case .trash:
             (labelID, add) = (Label.trashID, true)
+        case .markRead(let messageIDs):
+            (labelID, add, visibleMessageIDs) = (Label.unreadID, false, messageIDs)
+        case .markUnread:
+            (labelID, add) = (Label.unreadID, true)
         case .label(let id, let addsLabel):
             guard !id.isEmpty, id != Label.localSnoozedID, !Label.isSystemID(id) else { return [] }
             (labelID, add) = (id, addsLabel)
@@ -403,7 +408,7 @@ public final class MailStore: Sendable {
         return try writer.write { db in
             try threadIDs.sorted().compactMap { threadID in
                 try queueLabelEdit(threadID: threadID, accountID: accountID, labelID: labelID, add: add,
-                                   bulkActionID: bulkActionID, db)
+                                   visibleMessageIDs: visibleMessageIDs, bulkActionID: bulkActionID, db)
             }
         }
     }
