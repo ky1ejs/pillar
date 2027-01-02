@@ -27,7 +27,11 @@ final class TestWindow {
         window.layoutIfNeeded()
     }
 
-    func close() { window.close() }
+    /// Closes the window and takes its view out, which is what ends what the view started, as a closed window's does.
+    func close() {
+        window.contentView = nil
+        window.close()
+    }
 
     /// The window's lists, from the leading edge.
     var tables: [NSTableView] { PillarMacTests.tables(in: window.contentView ?? NSView()) }
@@ -97,7 +101,13 @@ final class TestWindow {
     }
 
     private func element(_ identifier: String) -> NSObject? {
-        elements(under: window.contentView ?? NSView()).first { value("accessibilityIdentifier", of: $0) as? String == identifier }
+        // The lists' rows too, which a list makes only as they are asked for.
+        let rows = tables.flatMap { table in
+            (0..<table.numberOfRows).compactMap { table.rowView(atRow: $0, makeIfNecessary: true) }
+        }
+        return ([window.contentView ?? NSView()] + rows).lazy.flatMap(elements).first {
+            value("accessibilityIdentifier", of: $0) as? String == identifier
+        }
     }
 
     /// `object` and every element under it, which answer without declaring `NSAccessibilityProtocol`.

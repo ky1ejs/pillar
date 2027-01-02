@@ -187,7 +187,16 @@ public final class FakeGmailServer: Sendable {
         }
     }
 
+    private let requestedPaths = Mutex<[String]>([])
+
+    /// The path of every request the current server has had, in order, each counted when it arrives, whether or not the
+    /// mode answers it: what Gmail's quota counts.
+    public static var requests: [String] {
+        current.withLock { $0 }?.requestedPaths.withLock { $0 } ?? []
+    }
+
     fileprivate func record(_ path: String) {
+        requestedPaths.withLock { $0.append(path) }
         if mode == .snoozeMutationHeld, path.hasSuffix("/modify") {
             snoozeMutations.withLock { $0.arrived += 1 }
         }

@@ -47,7 +47,10 @@ struct MailView: View {
     private var inbox: some View {
         List(selection: $selection) {
             if let note = mail.syncNote {
-                InboxSyncNote(note: note, offersGmailAccess: mail.offersGmailAccess, onGrantAccess: grantGmailAccess)
+                // Syncs repeat, so a failed one is over mail already listed: Try Again asks again, as the iPhone's pull does.
+                InboxSyncNote(
+                    note: note, offersGmailAccess: mail.offersGmailAccess, onGrantAccess: grantGmailAccess,
+                    onRetry: { await mail.refresh() })
                     .selectionDisabled()
             }
             ForEach(mail.threads) { thread in
@@ -57,6 +60,7 @@ struct MailView: View {
             }
         }
         .overlay { InboxPlaceholder(mail: mail, onGrantAccess: grantGmailAccess) }
+        .safeAreaInset(edge: .bottom) { OutgoingMailNotes(mail: mail) }
     }
 
     /// "Give Pillar Access to Gmail": asks Google, then syncs once access is granted.

@@ -152,7 +152,8 @@ extension MacRootTests {
         let session = AppSession(auth: AuthModel(
             setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {}))
         var report: (@Sendable (Bool) -> Void)?
-        let monitor = PillarMacApp.makeNetworkMonitor(session: session) { update in
+        let schedule = SyncSchedule(session: session, mail: launch("signed-out").mail)
+        let monitor = PillarMacApp.makeNetworkMonitor(schedule: schedule) { update in
             report = update
             return {}
         }
