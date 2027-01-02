@@ -3,6 +3,7 @@ import ComposeFeature
 import Foundation
 import MailFeature
 import Observation
+import PhotosUI
 import PillarAuth
 import PillarAvatars
 import PillarContacts
@@ -143,10 +144,12 @@ struct MailScreenshotTests {
         let going = try await screen.capture(after: .milliseconds(100), until: { _ in true })
         #expect(screen.window.rootViewController?.presentedViewController != nil, "The sheet had gone before the capture")
         #expect(going.longestBlackRun > 0.5, "The rows aren't black while the sheet goes")
+        // The window is all black while a sheet moves (decision 0194), so the shot can't tell whether the marks are back.
+        #expect(!cover.isCovered, "The rows' own marks aren't back while the sheet goes")
     }
 
-    /// The compose sheet covers the inbox, so the rows under it are unmarked once it is up, and shows mail of its
-    /// own: its fields are black in the shot.
+    /// The rows under the compose sheet are unmarked once it is up, and it shows mail of its own: its fields are black in
+    /// the shot. Measured inside the sheet, since what shows around it is black whatever its fields are (decision 0194).
     @Test func theComposeSheetCoversTheInboxAndItsFieldsAreBlack() async throws {
         let store = try Fixture.store()
         try store.replaceSendAs([SendAsAddress(address: "sam@example.com", displayName: "Sam Tester", isPrimary: true,
@@ -162,12 +165,13 @@ struct MailScreenshotTests {
         #expect(try await screen.capture(until: { $0.longestBlackRun > 0.5 }).longestBlackRun > 0.5, "The inbox rows aren't black")
 
         cover.showsSheet = true
-        _ = try await screen.capture(until: { _ in cover.isCovered })
+        // Clear of the black past the corners, which is narrower than a field where it reaches in here.
+        let inside = try await screen.sheetAtRest().insetBy(dx: 24, dy: 4)
         #expect(cover.isCovered, "The compose sheet doesn't set mailIsCovered once it is up")
-        let fields = try await screen.capture(until: { $0.longestBlackRun > 0.5 && $0.blackRows > 0.05 })
+        let fields = try await screen.shot { $0.blackBands(in: inside, widerThan: 80) == 4 }
         Attachment.record(fields.data, named: "compose-capture.png")
-        #expect(fields.longestBlackRun > 0.5, "The compose fields aren't black")
-        #expect(fields.blackRows > 0.05, "Too little of the compose sheet is black")
+        let bands = fields.blackBands(in: inside, widerThan: 80)
+        #expect(bands == 4, "From, To, the subject and the message should each be black, and \(bands) of them are")
     }
 
     /// Compose's recipient suggestions are people from stored mail: each row is black in the shot.
@@ -339,6 +343,7 @@ struct MailScreenshotTests {
 
     /// FR-27: an attachment's Quick Look preview is mail, so the shot is black over it while it is up, with the
     /// thread under it unmarked (`mailIsCovered`) so its marks don't stand in; once it goes, the thread is black.
+    /// Measured at rest and inside the sheet, since the black around it doesn't come from the preview's own mark.
     @Test func anAttachmentsPreviewIsBlackWhileItCoversTheThread() async throws {
         let cache = FakeAttachmentCache(bytes: ["m3": ["1": FakeGmailServer.logo]])
         let thread = openThread("t-garden", in: try Fixture.store(), attachments: cache)
@@ -348,14 +353,15 @@ struct MailScreenshotTests {
         defer { screen.close() }
         let shown = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
         #expect(shown.longestBlackRun > 0.5, "The thread isn't black")
-        #expect(shown.blackRows < 0.5, "The thread alone is black over half the screen, so can't tell the preview")
 
         await thread.opener.open(row)
         #expect(thread.opener.preview != nil)
-        let covered = try await screen.capture(until: { $0.blackRows > 0.75 })
+        let inside = try await screen.sheetAtRest().intersection(screen.window.bounds).insetBy(dx: 24, dy: 24)
+        let covered = try await screen.shot { $0.share(of: .black, in: inside) > 0.999 }
         Attachment.record(covered.data, named: "attachment-preview-capture.png")
         #expect(screen.window.rootViewController?.presentedViewController != nil, "The preview isn't up")
-        #expect(covered.blackRows > 0.75, "The preview isn't black: \(covered.blackRows) of its rows are")
+        let share = covered.share(of: .black, in: inside)
+        #expect(share > 0.999, "The preview isn't black: \(share) of it is")
 
         thread.opener.preview = nil
         let uncovered = try await screen.capture(until: { $0.longestBlackRun > 0.5 })
@@ -872,8 +878,80 @@ extension MailScreenshotTests {
         }
     }
 
-    /// A second sheet pushes the first one back and makes it narrower. Around both, the mail is black, and the one on
-    /// top shows.
+    /// What the system can put over one of the app's sheets.
+    enum OverSheet: CaseIterable { case dialog, alert, popover, menu, sheet, photoPicker }
+
+    /// Anything over the sheet but another sheet of the app's can spread the mail's colour through its glass, or move the
+    /// sheet under it and say nothing of it (the photo picker, on an open iPhone Duo). So the whole window is black from
+    /// when it comes until it has gone.
+    @Test(arguments: OverSheet.allCases)
+    func theWindowIsBlackWhileSomethingElseIsOverTheSheet(kind: OverSheet) async throws {
+        let paper = Paper(), over = Paper()
+        let screen = try Screen(PaperHost(paper: paper) { OverHost(kind: kind, over: over) })
+        defer { screen.close() }
+        paper.showsSheet = true
+        let sheet = try await screen.sheetAtRest()
+        let before = try await screen.shot { $0.share(of: .black, in: sheet) < 0.02 }
+        #expect(before.share(of: .black, in: sheet) < 0.02, "The sheet is black at rest")
+
+        let presented = try #require(screen.window.rootViewController?.presentedViewController)
+        over.showsSheet = true
+        _ = try await screen.shot { _ in presented.presentedViewController != nil }
+        for _ in 0..<3 {
+            #expect(try await screen.shot { _ in true }.share(of: .black) == 1, "Not all black as it comes")
+        }
+        try await screen.comesToRest()
+        #expect(presented.presentedViewController != nil, "Nothing is over the sheet")
+        let shot = try await screen.shot { _ in true }
+        Attachment.record(shot.data, named: "\(kind)-over-a-sheet-capture.png")
+        #expect(shot.share(of: .black) == 1, "Not all black with it up")
+
+        over.showsSheet = false
+        let after = try await screen.shot { $0.share(of: .black, in: sheet) < 0.02 }
+        #expect(after.share(of: .black, in: sheet) < 0.02, "The black stays after it has gone")
+        // A menu still shows after the sheet stops presenting it.
+        let left = after.differences(from: before).count
+        #expect(left == 0, "The sheet shows again with \(left) px of the other still over it")
+        #expect(after.count(of: .page) == 0, "\(after.count(of: .page)) px of the mail in the shot")
+    }
+
+    private struct OverHost: View {
+        let kind: OverSheet
+        @Bindable var over: Paper
+        @State private var photos: [PhotosPickerItem] = []
+
+        var body: some View {
+            switch kind {
+            case .dialog:
+                Color.white.confirmationDialog("Keep?", isPresented: $over.showsSheet, titleVisibility: .visible) { Button("Keep") {} }
+            case .alert: Color.white.alert("Not saved", isPresented: $over.showsSheet) { Button("OK") {} }
+            case .popover:
+                Color.white.popover(isPresented: $over.showsSheet) { Text("Date").presentationCompactAdaptation(.popover) }
+            case .menu: Color.white.overlay { MenuButton(isOpen: over.showsSheet).frame(width: 80, height: 40) }
+            case .sheet: Color.white.sheet(isPresented: $over.showsSheet) { Color.white }
+            case .photoPicker: Color.white.photosPicker(isPresented: $over.showsSheet, selection: $photos)
+            }
+        }
+    }
+
+    /// A button whose menu a test opens and closes, as no SwiftUI `Menu` can be.
+    private struct MenuButton: UIViewRepresentable {
+        let isOpen: Bool
+
+        func makeUIView(context: Context) -> UIButton {
+            let button = UIButton()
+            button.menu = UIMenu(children: [UIAction(title: "sam@example.com") { _ in }])
+            button.showsMenuAsPrimaryAction = true
+            return button
+        }
+
+        func updateUIView(_ button: UIButton, context: Context) {
+            if isOpen { button.performPrimaryAction() } else { button.contextMenuInteraction?.dismissMenu() }
+        }
+    }
+
+    /// A second sheet of the app's pushes the first one back and makes it narrower. Around both, the mail is black, and the
+    /// one on top shows.
     @Test func theMailAroundASheetOverASheetIsBlack() async throws {
         let paper = Paper(), second = Paper()
         let screen = try Screen(PaperHost(paper: paper) { PaperHost(paper: second) { Color.white } })
@@ -1107,6 +1185,22 @@ private struct Shot {
             }
         }
         .map { CGPoint(x: CGFloat($0 % columns) / scale, y: CGFloat($0 / columns) / scale) }
+    }
+
+    /// The bands of rows in `region`, each at least 10 points high, with a run of black over `width` points wide.
+    func blackBands(in region: CGRect, widerThan width: CGFloat) -> Int {
+        let area = pixelArea(region)
+        var bands = 0, height = 0
+        for y in area.y {
+            var run = 0, longest = 0
+            for x in area.x {
+                run = colours[y * columns + x] == .black ? run + 1 : 0
+                longest = max(longest, run)
+            }
+            height = CGFloat(longest) > width * scale ? height + 1 : 0
+            if height == Int(10 * scale) { bands += 1 }
+        }
+        return bands
     }
 
     func share(of colour: Colour, in region: CGRect? = nil) -> Double {

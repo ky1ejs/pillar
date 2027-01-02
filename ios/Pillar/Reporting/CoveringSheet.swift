@@ -7,7 +7,8 @@ extension View {
     /// For a sheet over mail that nothing shows through. Calls `onChange(true)` once the sheet this view is in has
     /// finished appearing, and `onChange(false)` as soon as it starts to go: set `mailIsCovered` from it, so the mail's own
     /// black isn't painted over the sheet. A sheet hides only the mail behind it, so what shows around it is black in a
-    /// bug report's screenshot, and the whole window is while the sheet moves (`CoveringSheet`, decision 0194).
+    /// bug report's screenshot, and the whole window is while the sheet moves or has a dialog, a menu or the like over it
+    /// (`CoveringSheet`, decision 0194).
     func onSheetCovering(_ onChange: @escaping @MainActor (Bool) -> Void) -> some View {
         background(SheetReader(onChange: onChange))
     }
@@ -84,8 +85,11 @@ private final class CoveringSheet: UIViewController {
         return parts
     }
 
-    /// What shows around the sheet while it is still, or all of the window while it moves: the shot can hold a frame a
-    /// little older than the sheet's place. A second such sheet over this one answers for both.
+    /// What shows around the sheet while it is still and on top, or all of the window otherwise. While it moves, the shot
+    /// can hold a frame a little older than the sheet's place. Anything else over it, such as a dialog, an alert, a menu, a
+    /// popover or the photo picker, can spread the mail's colour through its glass, or have iOS move the sheet in one step.
+    /// A menu still shows for a while after the sheet stops presenting it, so its view must have left the window too.
+    /// A second such sheet over this one answers for both.
     private func partsNow() -> [CGRect] {
         guard isRedacting, let sheet, let window = view.window else { return [] }
         var above = sheet.presentedViewController
@@ -94,6 +98,7 @@ private final class CoveringSheet: UIViewController {
             above = current.presentedViewController
         }
         guard hasAppeared, sheet.transitionCoordinator == nil, let panel = sheet.presentationController?.presentedView,
+              sheet.presentedViewController == nil, window.subviews.last.map(panel.isDescendant(of:)) == true,
               !Self.isDragged(panel), let shown = panel.layer.presentation(), let shownWindow = window.layer.presentation(), shown.opacity == 1
         else { return [window.bounds] }
         let frame = panel.convert(panel.bounds, to: window)
