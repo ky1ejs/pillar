@@ -7,7 +7,7 @@ extension View {
     /// For a sheet over mail that nothing shows through. Calls `onChange(true)` once the sheet this view is in has
     /// finished appearing, and `onChange(false)` as soon as it starts to go: set `mailIsCovered` from it, so the mail's own
     /// black isn't painted over the sheet. A sheet hides only the mail behind it, so what shows around it is black in a
-    /// bug report's screenshot, and the whole window is while the sheet moves (`CoveringSheet`, decision 0193).
+    /// bug report's screenshot, and the whole window is while the sheet moves (`CoveringSheet`, decision 0194).
     func onSheetCovering(_ onChange: @escaping @MainActor (Bool) -> Void) -> some View {
         background(SheetReader(onChange: onChange))
     }

@@ -46,7 +46,7 @@ final class ReportTests: XCTestCase {
         XCTAssertTrue(app.buttons["Start speech recording"].exists, "The report screen has no microphone button")
 
         // The screenshot Bugger attached, full size in its annotation screen: Settings, which was over the inbox, with
-        // no black bar painted over it, and black above it, where the inbox still shows (decision 0193).
+        // no black bar painted over it, and black above it, where the inbox still shows (decision 0194).
         // One snapshot of the screen, not a query per image: each `.frame` read of an element is a round trip to the app.
         let snapshot = try app.snapshot()
         let thumbnail = try XCTUnwrap(snapshot.thumbnailFrame(width: 120, height: 180),
@@ -223,7 +223,7 @@ enum BlackBars {
     }
 
     /// The same for a sheet at `sheet` of `screen`, from `image` of the whole screen: without the sheet's rim and
-    /// corners, which are black with what shows around it (decision 0193).
+    /// corners, which are black with what shows around it (decision 0194).
     static func longestRun(in image: CGImage, inside sheet: CGRect, on screen: CGRect) -> Double? {
         let scale = CGFloat(image.width) / screen.width
         let inside = sheet.intersection(screen).insetBy(dx: 24, dy: 24).offsetBy(dx: -screen.minX, dy: -screen.minY)

@@ -19,7 +19,7 @@ extension EnvironmentValues {
     @Entry public var mailRedactor: MailRedactor?
 
     /// True while a sheet is over the mail views below it, such as Settings over the inbox. What shows around the sheet
-    /// is the sheet's to paint (the iPhone app's `onSheetCovering`, decision 0193).
+    /// is the sheet's to paint (the iPhone app's `onSheetCovering`, decision 0194).
     @Entry public var mailIsCovered = false
 }
 
