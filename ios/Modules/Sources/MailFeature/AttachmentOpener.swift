@@ -55,7 +55,7 @@ public final class AttachmentOpener {
     }
 
     /// What the row says under its name.
-    public static func detail(of row: AttachmentRow, in state: State) -> String {
+    static func detail(of row: AttachmentRow, in state: State) -> String {
         switch state {
         case .idle: row.sizeText
         case .fetching: "\(row.sizeText), downloading…"

@@ -1,7 +1,6 @@
 import ComposeFeature
 import MailFeature
 import MailWeb
-import PillarAvatars
 import PillarStore
 import PillarSync
 import PillarUI
@@ -54,9 +53,6 @@ struct ThreadView: View {
     /// Accessibility identifiers the UI tests find these by.
     enum ID {
         static let subject = "thread-subject"
-        static let fetching = "thread-fetching"
-        static let fetchFailed = "thread-fetch-failed"
-        static let retry = "thread-retry"
         static func view(_ threadID: String) -> String { "thread-\(threadID)" }
         static func body(_ messageID: String) -> String { "message-body-\(messageID)" }
         static func reply(_ messageID: String) -> String { "message-reply-\(messageID)" }
@@ -67,25 +63,7 @@ struct ThreadView: View {
     var body: some View {
         ScrollView {
             if model.messages.isEmpty {
-                switch model.fetchState {
-                case .fetching:
-                    ProgressView("Getting this conversation from Gmail…")
-                        .padding(.top, 80)
-                        .accessibilityIdentifier(ID.fetching)
-                case .failed(let message):
-                    ContentUnavailableView {
-                        Label("Conversation Couldn't Load", systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("Try Again") { Task { await model.retry() } }
-                            .accessibilityIdentifier(ID.retry)
-                    }
-                    .accessibilityIdentifier(ID.fetchFailed)
-                case .idle:
-                    ContentUnavailableView("No Messages", systemImage: "envelope",
-                                           description: Text("This conversation isn't on this iPhone."))
-                }
+                ThreadPlaceholder(model: model)
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Text(model.subject.isEmpty ? "(no subject)" : model.subject)
@@ -207,46 +185,6 @@ struct ThreadView: View {
             } catch {
                 failed.wrappedValue = true
             }
-        }
-    }
-}
-
-/// A message's header: its sender's name, date, address and To and Cc lines, with the sender's avatar at the leading
-/// edge, beside them.
-struct MessageHeader: View {
-    let message: Message
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            AvatarView(sender: message.headers.from, verdict: message.dmarcVerdict)
-                .frame(width: AvatarView.size, height: AvatarView.size)
-            lines
-        }
-    }
-
-    /// The header's text, beside the avatar.
-    var lines: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(message.headers.from.displayName).font(.headline)
-                Spacer()
-                Text(message.internalDate.formatted(date: .abbreviated, time: .shortened))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            Group {
-                if message.headers.from.displayName != message.headers.from.address {
-                    Text(message.headers.from.address)
-                }
-                if !message.headers.to.isEmpty {
-                    Text("To: \(MessageText.names(message.headers.to))")
-                }
-                if !message.headers.cc.isEmpty {
-                    Text("Cc: \(MessageText.names(message.headers.cc))")
-                }
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
         }
     }
 }

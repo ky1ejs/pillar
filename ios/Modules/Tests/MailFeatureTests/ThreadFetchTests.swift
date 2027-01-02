@@ -112,7 +112,9 @@ struct ThreadFetchTests {
             Issue.record("Expected a failure, got \(thread.fetchState)")
             return
         }
-        #expect(message.contains("Gmail can't be reached"))
+        #expect(message == "This conversation isn't on \(MailModel.thisDevice), and Gmail can't be reached. "
+            + "Check your connection and try again.")
+        #expect(MailModel.thisDevice == "this Mac")
         #expect(thread.messages.isEmpty)
 
         await thread.retry()

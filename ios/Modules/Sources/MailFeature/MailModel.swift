@@ -343,9 +343,9 @@ public final class MailModel {
     #endif
 
     #if os(macOS)
-    private static let thisDevice = "this Mac"
+    static let thisDevice = "this Mac"
     #else
-    private static let thisDevice = "this iPhone"
+    static let thisDevice = "this iPhone"
     #endif
 
     /// What the inbox says when a sync fails. `hasMailToRead`: whether the inbox holds mail that can be read.
@@ -404,7 +404,7 @@ public final class MailModel {
 @Observable @MainActor
 public final class ThreadModel {
     /// Fetching the thread from Gmail as it opens.
-    public enum Fetch: Equatable, Sendable {
+    enum Fetch: Equatable, Sendable {
         /// No fetch is owed or running: an inbox thread, one opened from the inbox, or one fetched already.
         case idle
         case fetching
@@ -418,7 +418,7 @@ public final class ThreadModel {
     /// Opens the thread's attachments, fetching each on its first tap.
     public let opener: AttachmentOpener
     public private(set) var messages: [ThreadMessage] = []
-    public private(set) var fetchState = Fetch.idle
+    private(set) var fetchState = Fetch.idle
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private let store: MailStore
     @ObservationIgnored private let fetcher: (any ThreadFetching)?
@@ -485,7 +485,7 @@ public final class ThreadModel {
     }
 
     /// Tries the failed fetch again.
-    public func retry() async {
+    func retry() async {
         guard case .failed = fetchState else { return }
         fetchState = .idle
         await fetchIfOutOfInbox()
@@ -563,7 +563,7 @@ public final class ThreadModel {
         case is ThreadFetcher.StoreKeptChanging:
             "Mail kept changing while this conversation was loading. Try again once the sync finishes."
         case is URLError, AccessTokenError.refreshUnavailable:
-            "This conversation isn't on this iPhone, and Gmail can't be reached. Check your connection and try again."
+            "This conversation isn't on \(MailModel.thisDevice), and Gmail can't be reached. Check your connection and try again."
         default:
             "This conversation couldn't be loaded from Gmail. " + MailModel.message(for: error, hasMailToRead: false)
         }

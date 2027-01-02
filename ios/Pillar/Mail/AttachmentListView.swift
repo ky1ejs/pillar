@@ -22,7 +22,7 @@ struct AttachmentListView: View {
                     Button {
                         Task { await opener.open(row) }
                     } label: {
-                        label(row, state: opener.state(of: row))
+                        AttachmentLabel(row: row, state: opener.state(of: row))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier(ID.row(row))
@@ -30,31 +30,6 @@ struct AttachmentListView: View {
             }
             .padding(.top, 8)
         }
-    }
-
-    private func label(_ row: AttachmentRow, state: AttachmentOpener.State) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: row.systemImage)
-                .font(.title2)
-                .foregroundStyle(.tint)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.filename)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(AttachmentOpener.detail(of: row, in: state))
-                    .font(.footnote)
-                    .foregroundStyle(state == .needsConnection || state == .failed ? .red : .secondary)
-            }
-            Spacer(minLength: 0)
-            if state == .fetching {
-                ProgressView()
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
-        .contentShape(.rect)
     }
 }
 

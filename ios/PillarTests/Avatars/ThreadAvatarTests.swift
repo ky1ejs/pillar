@@ -55,16 +55,7 @@ struct ThreadAvatarTests {
             from: from,
             to: [Self.ada, Self.me], cc: [Self.bruno])
         let header = try image(of: MessageHeader(message: message), size)
-        let lines = try image(of: VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(from.displayName).font(.headline)
-                Spacer()
-                Text(message.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
-            }
-            if !from.name.isEmpty { Text(from.address).font(.footnote) }
-            Text("To: \(MessageText.names(message.headers.to))").font(.footnote)
-            Text("Cc: \(MessageText.names(message.headers.cc))").font(.footnote)
-        }, size, width: 350 - AvatarView.size - 12)
+        let lines = try image(of: HeaderWithoutAvatar(message: message), size, width: 350 - AvatarView.size - 12)
         let values = "\(size), \(from.displayName): header \(header.size.height) pt, whole text \(lines.size.height) pt"
         #expect(header.size.height == max(lines.size.height, AvatarView.size), "The header isn't as tall as its whole text or the avatar: \(values)")
         let circle = try #require(try bounds(of: DrawnInitials(sender: from).color, in: header))
@@ -334,5 +325,24 @@ struct ThreadAvatarTests {
             }
         }
         return box.map { $0.applying(CGAffineTransform(scaleX: 1 / image.scale, y: 1 / image.scale)) }
+    }
+}
+
+/// A message's header without its avatar, to compare heights with: plain `Text`s of the same strings and fonts.
+struct HeaderWithoutAvatar: View {
+    let message: Message
+
+    var body: some View {
+        let from = message.headers.from
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(from.displayName).font(.headline)
+                Spacer()
+                Text(message.internalDate.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
+            }
+            if !from.name.isEmpty { Text(from.address).font(.footnote) }
+            Text("To: \(MessageText.names(message.headers.to))").font(.footnote)
+            Text("Cc: \(MessageText.names(message.headers.cc))").font(.footnote)
+        }
     }
 }

@@ -35,10 +35,10 @@ struct AvatarAccessibilityTests {
     /// The same for a message's header, against its own text at the width it has beside the avatar.
     @Test(arguments: [ColorScheme.light, .dark], Setting.allCases)
     func aHeaderKeepsItsLinesClearOfTheAvatar(scheme: ColorScheme, setting: Setting) throws {
-        let header = MessageHeader(message: Self.message)
         try check(
-            pixels(of: header, scheme, setting), avatarOf: Self.bruno,
-            isAsTallAs: pixels(of: header.lines, scheme, setting, width: 350 - AvatarView.size - 12),
+            pixels(of: MessageHeader(message: Self.message), scheme, setting), avatarOf: Self.bruno,
+            isAsTallAs: pixels(
+                of: HeaderWithoutAvatar(message: Self.message), scheme, setting, width: 350 - AvatarView.size - 12),
             "header-\(scheme)-\(setting)")
     }
 
