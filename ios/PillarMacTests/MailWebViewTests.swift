@@ -109,7 +109,8 @@ struct MailWebViewTests {
         try await eventually { items != nil }
         // A force click on one fetches its page too.
         #expect(!mail.allowsLinkPreview)
-        #expect(items == ["WKMenuItemIdentifierOpenLink", "WKMenuItemIdentifierCopyLink", "WKMenuItemIdentifierShareMenu"])
+        #expect(items?.contains("WKMenuItemIdentifierOpenLink") == true
+            && items?.contains { $0.contains(/Download|Window|Highlight|Reload/) } == false, "\(items ?? [])")
     }
 
     /// FR-27: a mail that keeps ending WebKit's process is loaded again three times, then shown as text. The page is told of

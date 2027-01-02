@@ -62,6 +62,17 @@ enum MailWebPlatform {
 
     static func undoReaderZoom(of _: WKWebView, to _: CGFloat) {}
 
+    /// Once a page is measured, tells its view where a box scrolls sideways, as around a wide table.
+    static func noteWideBoxes(in webView: WKWebView) async {
+        let boxes = try? await webView.evaluateJavaScript("""
+            Array.from(Document.prototype.querySelectorAll.call(document, '*')).filter((node) =>
+              /auto|scroll/.test(getComputedStyle(node).overflowX) && Reflect.get(Element.prototype, 'scrollWidth', node)
+              > Reflect.get(Element.prototype, 'clientWidth', node)).map((node) => Element.prototype.getBoundingClientRect.call(node))
+              .map((box) => [box.x, box.y, box.width, box.height].map((side) => side * \(webView.pageZoom)))
+            """, in: nil, contentWorld: .defaultClient) as? [[Double]]
+        (webView as? FullHeightWebView)?.wideBoxes = boxes?.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } ?? []
+    }
+
     /// Never: the Mac has no thread that slides away.
     static func isClosing(_: WKWebView) -> Bool { false }
 }
@@ -72,15 +83,22 @@ private final class FullHeightWebView: WKWebView {
     private static let scrollKeys: [NSEvent.SpecialKey] = [.pageUp, .pageDown, .home, .end, .upArrow, .downArrow]
 
     /// Whether the scroll under way began sideways.
-    private var isSideways = false
+    private var isSideways: Bool?, held: [NSEvent] = []
+    fileprivate var wideBoxes: [CGRect] = []
 
     /// Sideways, the page has something to scroll: a wide table in a box of its own. A trackpad's gesture stays with the
     /// side it began for, whatever its slant and through its momentum. Each turn of a mouse's wheel is its own: it has no phase.
+    /// Over such a box a gesture's first points may lean the wrong way, so its events are held until it has gone 10 points.
     override func scrollWheel(with event: NSEvent) {
         if event.phase == .began || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
-            isSideways = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+            (isSideways, held) = (wideBoxes.contains { $0.contains(convert(event.locationInWindow, from: nil)) } ? nil : false, [])
         }
-        if isSideways { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+        held.append(event)
+        let x = abs(held.reduce(0) { $0 + $1.scrollingDeltaX }), y = abs(held.reduce(0) { $0 + $1.scrollingDeltaY })
+        if x + y >= 10 || event.phase.isDisjoint(with: [.began, .changed]) { isSideways = isSideways ?? (x > 2 * y) }
+        guard let isSideways else { return }
+        for event in held { if isSideways { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) } }
+        held = []
     }
 
     override func keyDown(with event: NSEvent) {

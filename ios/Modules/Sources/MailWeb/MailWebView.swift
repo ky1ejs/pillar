@@ -318,6 +318,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             self.height = height
             openingScale = openingScale ?? MailWebPlatform.readerZoom(of: webView)
             onHeight?(height)
+            await MailWebPlatform.noteWideBoxes(in: webView)
         }
     }
 

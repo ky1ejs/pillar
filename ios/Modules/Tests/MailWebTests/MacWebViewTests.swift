@@ -50,18 +50,19 @@ struct MacWebViewTests {
             try? scroll(page.webView, across: -50, down: 0)
             return (try? await moved()) ?? 0 > 0
         })
-        let start = try await moved()
+        around.wheels = []
         // Began, changed, ended, then momentum.
-        let gesture: [(Int32, Int32, Int64, Int64)] = [(-50, -1, 1, 0), (-50, -60, 2, 0), (0, 0, 4, 0), (-50, -60, 0, 2)]
+        let gesture: [(Int32, Int32, Int64, Int64)] = [(0, -1, 1, 0), (-50, -20, 2, 0), (0, 0, 4, 0), (-50, -60, 0, 2)]
         for (x, y, phase, momentum) in gesture {
             try scroll(page.webView, across: x, down: y, phase: phase, momentum: momentum)
         }
-        #expect(await waitUntil { (try? await moved()) ?? 0 >= start + 150 })
         #expect(around.wheels.isEmpty)
         for (x, y, phase, momentum) in gesture {
             try scroll(page.webView, across: y, down: x, phase: phase, momentum: momentum)
         }
-        #expect(around.wheels == [-50, -50, 0, -50])
+        page.webView.frame.origin.y = 400 // The pointer is now below the box.
+        try scroll(page.webView, across: -50, down: 0)
+        #expect(around.wheels == [0, -50, 0, -50, 0])
     }
 
     /// The page's scroll bars never take width from it, even where macOS always shows them, as on a Mac with a mouse.

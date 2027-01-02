@@ -51,6 +51,7 @@ enum MailWebPlatform {
     }
 
     static func setAccessibilityID(_ id: String, of webView: WKWebView) { webView.accessibilityIdentifier = id }
+    static func noteWideBoxes(in _: WKWebView) async {}
 
     /// The reader's pinch zoom, or nil where there is none.
     static func readerZoom(of webView: WKWebView) -> CGFloat? { webView.scrollView.zoomScale }
