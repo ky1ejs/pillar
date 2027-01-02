@@ -169,8 +169,10 @@ extension MacRootTests {
         try await eventually { session.auth.state == .signedIn }
     }
 
-    /// As Settings says: "It tries again when you come back to the app."
-    @Test func aSignInThatCantBeReadIsTriedAgainWhenTheAppComesForward() async throws {
+    /// As Settings says: "It tries again when you come back to the app." So do Get New Mail
+    /// and the inbox's Try Again.
+    @Test(arguments: ["Coming forward", "Get New Mail", "Try Again"])
+    func aSignInThatCantBeReadIsTriedAgain(by trigger: String) async throws {
         defer { cleanUp() }
         let google = FakeGoogleSignInClient()
         google.restoreResult = .success(true)
@@ -181,14 +183,19 @@ extension MacRootTests {
             setup: .configured(google: google, service: FakeMailServiceClient()), secrets: secrets, onSignOut: {}))
         let mail = launch("signed-out").mail
         let app = Phase()
-        let main = TestWindow(InPhase(app: app, content: MainWindowView(session: session, mail: mail)))
+        let schedule = SyncSchedule(session: session, mail: mail)
+        let main = TestWindow(InPhase(app: app, content: MainWindowView(session: session, mail: mail, schedule: schedule)))
         let settings = TestWindow(SettingsView(session: session, mail: mail))
         defer { main.close(); settings.close() }
         app.phase = .active
         try await eventually(seen: { settings.text }) { settings.text.contains("Pillar can't read its saved sign-in yet.") }
 
         secrets.isLocked.withLock { $0 = false }
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        switch trigger {
+        case "Get New Mail": await schedule.resume()
+        case "Try Again": try await eventually { main.press("inbox-retry") }
+        default: NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        }
 
         try await eventually(seen: { settings.text }) { settings.text.contains("The mail service has the sign-in.") }
         try await eventually { session.auth.state == .signedIn }

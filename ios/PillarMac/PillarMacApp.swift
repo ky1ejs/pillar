@@ -45,7 +45,7 @@ struct PillarMacApp: App {
     static func makeNetworkMonitor(
         schedule: SyncSchedule, watchPaths: NetworkMonitor.WatchPaths = NetworkMonitor.watchSystemPaths
     ) -> NetworkMonitor {
-        NetworkMonitor(watchPaths: watchPaths) { await schedule.networkReturned() }
+        NetworkMonitor(watchPaths: watchPaths) { await schedule.resume() }
     }
 
     /// The app's root. A sign-out erases the mail and its files through it, as on the iPhone, and has nothing of the Mac's

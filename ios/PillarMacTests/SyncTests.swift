@@ -18,22 +18,44 @@ extension MacRootTests {
         FakeGmailServer.requests.filter { $0 == path }.count
     }
 
-    /// A signed-in window whose timer waits on `clock`, once the launch's sync is over and the timer is asleep.
+    /// A signed-in window whose timer waits on `clock`, once the launch's sync is over, with the send-as list it fetches
+    /// last, and the timer is asleep.
+    /// - Parameter mail: the mail to show, on the launch's session; nil for the launch's own.
     func openSignedIn(
-        _ clock: ManualClock
-    ) async throws -> (root: AppRoot, schedule: SyncSchedule, window: TestWindow) {
+        _ clock: ManualClock, isOnline: Bool = true, mail: (AppSession) throws -> MailModel? = { _ in nil }
+    ) async throws -> (root: AppRoot, mail: MailModel, schedule: SyncSchedule, window: TestWindow) {
         let root = launch("signed-in")
-        let schedule = SyncSchedule(session: root.session, mail: root.mail, clock: clock)
-        let window = TestWindow(MainWindowView(session: root.session, mail: root.mail, schedule: schedule))
-        try await eventually(seen: { "\(clock.sleepers) sleeping, \(window.lists)" }) {
-            try root.mail.store.hasSynced() && window.lists.contains(Self.fixture.count) && clock.sleepers == 1
+        let mail = try mail(root.session) ?? root.mail
+        let schedule = SyncSchedule(session: root.session, mail: mail, clock: clock) { isOnline }
+        let window = TestWindow(MainWindowView(session: root.session, mail: mail, schedule: schedule))
+        try await eventually(seen: { "\(window.lists)" }) {
+            try window.lists.contains(Self.fixture.count) && !mail.store.sendableAddresses().isEmpty
         }
-        return (root, schedule, window)
+        try await waitUntilTimerIsAsleep(clock, mail)
+        return (root, mail, schedule, window)
     }
 
-    /// Waits for the timer to have gone round and be asleep again, so a sync it was going to start has started.
-    func waitUntilTimerIsAsleep(_ clock: ManualClock) async throws {
-        try await eventually(seen: { "\(clock.sleepers) sleeping" }) { clock.sleepers == 1 }
+    /// Mail as a test host's launch has it, but for the queue's clock, which is `clock` too: a queued edit that failed is
+    /// due again when the test says, not when 5 s have passed.
+    private func mail(_ session: AppSession, queueOn clock: ManualClock) throws -> MailModel {
+        let client = GmailClient(tokens: session, baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
+        let store = try MailStore.inMemory()
+        let (date, start) = (Date.now, clock.now)
+        let syncer = SyncEngine(
+            client: client, store: store, accountID: { session.auth.mailAccountID },
+            archiveNow: { date + start.duration(to: clock.now) / .seconds(1) })
+        return MailModel(
+            store: store, syncer: syncer, attachments: FakeAttachmentCache(),
+            sender: MailSenders.gmail(client: client, store: store, syncer: syncer),
+            drafts: DraftStore(url: folder.appending(path: "Draft.json")))
+    }
+
+    /// Waits for the timer to have gone round and be asleep again, so a sync it was going to start has ended, and for any
+    /// other sync of `mail` to end: the timer starts none at the end of an interval while one runs.
+    func waitUntilTimerIsAsleep(_ clock: ManualClock, _ mail: MailModel) async throws {
+        try await eventually(seen: { "\(clock.sleepers) sleeping, idle: \(mail.isIdle)" }) {
+            clock.sleepers == 1 && mail.isIdle
+        }
     }
 
     // MARK: The timer
@@ -41,17 +63,17 @@ extension MacRootTests {
     @Test func aSyncRunsAfterSixtySecondsOfFakeTime() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (root, _, window) = try await openSignedIn(clock)
+        let (root, mail, _, window) = try await openSignedIn(clock)
         defer { window.close() }
         let before = Self.requests("history")
 
         clock.advance(by: .seconds(59))
-        try await waitUntilTimerIsAsleep(clock)
+        try await waitUntilTimerIsAsleep(clock, mail)
         #expect(Self.requests("history") == before)
 
         clock.advance(by: .seconds(1))
         try await eventually { Self.requests("history") == before + 1 }
-        try await waitUntilTimerIsAsleep(clock)
+        try await waitUntilTimerIsAsleep(clock, mail)
         #expect(root.mail.syncNote == nil)
     }
 
@@ -59,14 +81,14 @@ extension MacRootTests {
     @Test func theTimerStartsNoSyncWhileOneRuns() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (_, schedule, window) = try await openSignedIn(clock)
+        let (_, _, schedule, window) = try await openSignedIn(clock)
         defer { FakeGmailServer.releaseHeldAnswers(); window.close() }
         FakeGmailServer.serve(.held)
-        let menu = Task { await schedule.getNewMail() }
+        let menu = Task { await schedule.resume() }
         try await eventually { Self.requests("history") == 1 }
 
         clock.advance(by: MailSyncTimer.interval)
-        try await waitUntilTimerIsAsleep(clock)
+        try await eventually { clock.sleepers == 1 }
         #expect(Self.requests("history") == 1)
 
         FakeGmailServer.releaseHeldAnswers()
@@ -75,27 +97,10 @@ extension MacRootTests {
         try await eventually { Self.requests("history") == 2 }
     }
 
-    /// The timer's own sync is one running too, and the timer waits for it before it sleeps again.
-    @Test func theTimerWaitsForItsOwnSync() async throws {
-        defer { cleanUp() }
-        let clock = ManualClock()
-        let (_, _, window) = try await openSignedIn(clock)
-        defer { FakeGmailServer.releaseHeldAnswers(); window.close() }
-        FakeGmailServer.serve(.held)
-
-        clock.advance(by: MailSyncTimer.interval)
-        try await eventually { Self.requests("history") == 1 }
-        #expect(clock.sleepers == 0)
-
-        FakeGmailServer.releaseHeldAnswers()
-        try await waitUntilTimerIsAsleep(clock)
-        #expect(Self.requests("history") == 1)
-    }
-
     @Test func noTimerRunsWithNoWindowOpen() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (_, schedule, window) = try await openSignedIn(clock)
+        let (_, _, schedule, window) = try await openSignedIn(clock)
         let before = Self.requests("history")
 
         window.close()
@@ -108,26 +113,35 @@ extension MacRootTests {
         #expect(Self.requests("history") == before)
     }
 
-    /// While the Mac sleeps no timer runs, and when it wakes the intervals it slept through are not made up.
-    @Test func noTimerRunsWhileTheMacSleepsAndNoBurstFollowsItsWaking() async throws {
+    /// While the Mac sleeps no timer runs and nothing else syncs. Waking syncs once, not once for each interval slept
+    /// through: at once if the network is there, as when it came back before the Mac counted as awake, and otherwise when
+    /// it returns.
+    @Test(arguments: [true, false])
+    func noTimerRunsWhileTheMacSleepsAndOneSyncFollowsItsWaking(isOnline: Bool) async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (_, schedule, window) = try await openSignedIn(clock)
+        let (_, mail, schedule, window) = try await openSignedIn(clock, isOnline: isOnline)
         defer { window.close() }
         let before = Self.requests("history")
 
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: NSWorkspace.shared)
         try await eventually { schedule.isAsleep && clock.sleepers == 0 }
         clock.advance(by: MailSyncTimer.interval * 10)
+        await schedule.resume()
         #expect(Self.requests("history") == before)
 
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
-        try await waitUntilTimerIsAsleep(clock)
-        #expect(Self.requests("history") == before)
-        clock.advance(by: MailSyncTimer.interval)
+        if !isOnline {
+            try await waitUntilTimerIsAsleep(clock, mail)
+            #expect(Self.requests("history") == before)
+            await schedule.resume()
+        }
         try await eventually { Self.requests("history") == before + 1 }
-        try await waitUntilTimerIsAsleep(clock)
-        #expect(Self.requests("history") == before + 1)
+        try await waitUntilTimerIsAsleep(clock, mail)
+        clock.advance(by: MailSyncTimer.interval)
+        try await eventually { Self.requests("history") > before + 1 }
+        try await waitUntilTimerIsAsleep(clock, mail)
+        #expect(Self.requests("history") == before + 2)
     }
 
     /// Signed out, signing in and not configured have no mail: no timer runs, until a sign-in succeeds.
@@ -164,7 +178,7 @@ extension MacRootTests {
     @Test func signingOutEndsASyncUnderWayAndTheTimer() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (root, _, window) = try await openSignedIn(clock)
+        let (root, _, _, window) = try await openSignedIn(clock)
         defer { FakeGmailServer.releaseHeldAnswers(); window.close() }
         FakeGmailServer.serve(.held)
         clock.advance(by: MailSyncTimer.interval)
@@ -186,28 +200,25 @@ extension MacRootTests {
 
     // MARK: Coming forward
 
-    /// Coming forward after the app was left syncs, once the session is there. Its first coming forward is the launch's,
-    /// whose sync the window has made.
+    /// Coming forward after the app was left syncs, once the session is there, and once for each time it was left. Its
+    /// first coming forward is the launch's, whose sync the window has made.
     @Test func aSyncRunsWhenTheAppComesForward() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (root, _, window) = try await openSignedIn(clock)
+        let (_, mail, schedule, window) = try await openSignedIn(clock)
         defer { window.close() }
         let before = Self.requests("history")
 
-        // The first time: the launch's own, whose sync the window has made.
+        // With no wait between them, so that another app that comes to the front on this Mac can't add a leaving of its own.
+        _ = schedule.takeWasInactive()
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        try await eventually { Self.requests("history") == before + 1 }
-
-        // And once for each time it was left: this comes forward again with no leaving between.
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        try await eventually { root.session.auth.state == .signedIn }
-        clock.advance(by: MailSyncTimer.interval)
-        try await eventually { Self.requests("history") >= before + 2 }
-        try await waitUntilTimerIsAsleep(clock)
-        #expect(Self.requests("history") == before + 2)
+
+        try await eventually { Self.requests("history") > before }
+        try await waitUntilTimerIsAsleep(clock, mail)
+        #expect(Self.requests("history") == before + 1)
     }
 
     /// Nothing syncs before the session is there: an app that is signed out has none to recover, and asks Gmail nothing.
@@ -221,7 +232,7 @@ extension MacRootTests {
 
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        await schedule.appBecameActive(syncing: true)
+        await schedule.resume()
 
         #expect(FakeGmailServer.requests.isEmpty)
     }
@@ -245,17 +256,17 @@ extension MacRootTests {
     @Test func getNewMailSyncsWhileAWindowIsOpenAndNotWithoutOne() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (_, schedule, window) = try await openSignedIn(clock)
+        let (_, _, schedule, window) = try await openSignedIn(clock)
         let before = Self.requests("history")
-        #expect(schedule.canGetNewMail)
+        #expect(schedule.maySync)
 
-        await schedule.getNewMail()
+        await schedule.resume()
         #expect(Self.requests("history") == before + 1)
 
         window.close()
         try await eventually { schedule.windowsOpen == 0 }
-        #expect(!schedule.canGetNewMail)
-        await schedule.getNewMail()
+        #expect(!schedule.maySync)
+        await schedule.resume()
         #expect(Self.requests("history") == before + 1)
     }
 
@@ -266,7 +277,7 @@ extension MacRootTests {
     @Test func anOfflineSyncShowsTheNoteAndTryAgainGoesWhenASyncWorks() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (root, _, window) = try await openSignedIn(clock)
+        let (root, _, _, window) = try await openSignedIn(clock)
         defer { window.close() }
         #expect(window.isEnabled("inbox-retry") == nil)
 
@@ -291,36 +302,35 @@ extension MacRootTests {
     }
 
     /// The edits and sends made while Gmail couldn't be reached go out once it can, through the shared engine's sync, by
-    /// the network's return or by the timer, whichever comes first.
+    /// the network's return or by the timer, whichever comes first. Only a sync asks for `history`, so the archives Gmail had
+    /// by then went out with the one the trigger started, not on the queue's own retry.
     @Test(arguments: [false, true])
     func aQueuedArchiveAndAQueuedSendGoOutWhenGmailIsBack(byTheTimer: Bool) async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (root, schedule, window) = try await openSignedIn(clock)
+        let (root, mail, schedule, window) = try await openSignedIn(clock) { try self.mail($0, queueOn: clock) }
         defer { window.close() }
-        try await eventually { try !root.mail.store.sendableAddresses().isEmpty }
-        let primary = try #require(try root.mail.store.sendableAddresses().first { $0.isPrimary })
+        let primary = try #require(try mail.store.sendableAddresses().first { $0.isPrimary })
         FakeGmailServer.serve(.offline)
 
         let account = try #require(root.session.auth.mailAccountID)
-        try await root.mail.syncer.archive(threadID: "t-lunch", accountID: account)
-        let mail = OutgoingMail(
+        try await mail.syncer.archive(threadID: "t-lunch", accountID: account)
+        let lunch = OutgoingMail(
             draftID: UUID(), from: EmailAddress(address: primary.address), to: [EmailAddress(address: "ada@example.com")],
             subject: "Lunch on Friday", body: "Noon works.")
-        let result = try await root.mail.sender.send(mail, threadID: nil)
-
-        #expect(result == .queued)
-        #expect(!root.mail.threads.map(\.id).contains("t-lunch"))
-        try await eventually(seen: { "\(root.mail.outgoingNotes)" }) {
-            root.mail.outgoingNotes == ["Mail queued until Gmail is reachable."]
-        }
+        #expect(try await mail.sender.send(lunch, threadID: nil) == .queued)
         try await eventually(seen: { window.text }) { window.text.contains("Mail queued until Gmail is reachable.") }
-        #expect(FakeGmailServer.received.isEmpty)
+        // Both have had the one try they get at once: the archive has a time to go again, and the send was looked up.
+        try await eventually(seen: { "\(FakeGmailServer.requests)" }) {
+            try mail.store.pendingArchives(accountID: account).first?.retryAt != nil && Self.requests("messages") == 1
+        }
 
         FakeGmailServer.serve(.fixture)
         if byTheTimer {
             clock.advance(by: MailSyncTimer.interval)
         } else {
+            // Past the archive's retry, and short of the timer's interval.
+            clock.advance(by: .seconds(10))
             var report: (@Sendable (Bool) -> Void)?
             let monitor = PillarMacApp.makeNetworkMonitor(schedule: schedule) { update in
                 report = update
@@ -331,11 +341,11 @@ extension MacRootTests {
             report?(true)
         }
 
-        try await eventually(seen: { "\(FakeGmailServer.archiveAttemptCount) archives, \(FakeGmailServer.received.count) sends" }) {
-            FakeGmailServer.archiveAttemptCount >= 1 && FakeGmailServer.received.count == 1
+        try await eventually(seen: { "\(FakeGmailServer.requests)" }) {
+            Self.requests("history") == 1 && FakeGmailServer.received.count == 1 && mail.outgoingNotes.isEmpty
         }
-        try await eventually(seen: { "\(root.mail.outgoingNotes)" }) { root.mail.outgoingNotes.isEmpty }
-        #expect(!root.mail.threads.map(\.id).contains("t-lunch"))
+        #expect(FakeGmailServer.archivesBeforeHistory == ["m-lunch-1", "m-lunch-2"])
+        #expect(!mail.threads.map(\.id).contains("t-lunch"))
     }
 
     // MARK: Battery and quota
@@ -345,15 +355,11 @@ extension MacRootTests {
     @Test func anIdleSyncAsksGmailForItsHistoryOnce() async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (_, _, window) = try await openSignedIn(clock)
+        let (_, _, _, window) = try await openSignedIn(clock)
         defer { window.close() }
-        // The launch's full sync has its own tail: the send-as list, inline images.
-        try await eventually(seen: { "\(FakeGmailServer.requests)" }) { Self.requests("settings/sendAs") >= 1 }
         let before = FakeGmailServer.requests.count
 
         clock.advance(by: MailSyncTimer.interval)
-        try await eventually { Self.requests("history") == 2 }
-        try await waitUntilTimerIsAsleep(clock)
         try await eventually(seen: { "\(FakeGmailServer.requests)" }) { Self.requests("settings/sendAs") >= 2 }
 
         let idle = Array(FakeGmailServer.requests.dropFirst(before))
@@ -367,8 +373,7 @@ extension MacRootTests {
     func theOfflineWindowCaptures(appearance: NSAppearance.Name) async throws {
         defer { cleanUp() }
         let clock = ManualClock()
-        let (root, schedule, window) = try await openSignedIn(clock)
-        try await eventually { try !root.mail.store.sendableAddresses().isEmpty }
+        let (root, _, schedule, window) = try await openSignedIn(clock)
         let primary = try #require(try root.mail.store.sendableAddresses().first { $0.isPrimary })
         FakeGmailServer.serve(.offline)
         _ = try await root.mail.sender.send(

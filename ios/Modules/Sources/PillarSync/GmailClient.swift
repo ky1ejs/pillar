@@ -322,7 +322,9 @@ public struct GmailClient: Sendable {
                 attempt += 1
                 delay = min(delay * 2, retry.maxDelay)
             case let status:
-                throw GmailError.http(status: status, reason: GmailErrorReason.parse(data))
+                var reason = GmailErrorReason.parse(data)
+                reason?.retryAfter = retryAfter(http)
+                throw GmailError.http(status: status, reason: reason)
             }
         }
     }

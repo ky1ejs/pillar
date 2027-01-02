@@ -4,7 +4,7 @@ import Foundation
 /// as `accessNotConfigured` or `insufficientPermissions`), `error.status` (such as `PERMISSION_DENIED`) and each
 /// `error.details[].reason` (the newer form, such as `SERVICE_DISABLED` or `ACCESS_TOKEN_SCOPE_INSUFFICIENT`).
 ///
-/// Nothing else of Gmail's answer is kept: not its message text, which can quote the request, and not the details'
+/// Nothing else of Gmail's answer is kept but its `Retry-After`: not its message text, which can quote the request, and not the details'
 /// metadata, which names the Google Cloud project. A code is kept only if it looks like one (letters, digits, `_`,
 /// `.` and `-`, at most 64 characters), so free text can't pass through it into a log, the inbox or a bug report.
 public struct GmailErrorReason: Sendable, Equatable, CustomStringConvertible {
@@ -14,6 +14,8 @@ public struct GmailErrorReason: Sendable, Equatable, CustomStringConvertible {
     public var status: String?
     /// Each `error.details[].reason`, in order, at most `maxDetails`.
     public var details: [String]
+    /// The answer's `Retry-After`, when it is a number of seconds: how long Gmail asks to be left alone.
+    public var retryAfter: Duration?
 
     static let maxDetails = 4
 

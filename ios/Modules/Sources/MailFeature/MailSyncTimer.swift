@@ -4,13 +4,14 @@ import Foundation
 ///
 /// The timer starts no sync while one is running, whoever started that one, and it waits a whole interval again after
 /// each. So a sync slower than the interval, or a clock that jumps, never queues a second one behind the first: what
-/// the timer missed while it slept isn't made up.
+/// the timer missed while it slept isn't made up. After a refusal from Gmail it skips intervals too
+/// (`MailModel.maySyncAfter`).
 ///
 /// The app decides when the timer may run: it runs `run()` in a task and cancels the task when no window is open, the
 /// Mac sleeps or no one is signed in.
 @MainActor
 public struct MailSyncTimer {
-    /// The time between the timer's syncs (decision 0198). A sync of nothing new is one request to Gmail.
+    /// The time between the timer's syncs (decision 0198, which says what one costs).
     public static let interval = Duration.seconds(60)
 
     private let mail: MailModel
@@ -37,7 +38,7 @@ public struct MailSyncTimer {
             } catch {
                 return
             }
-            guard !Task.isCancelled, mayRun(), !mail.isSyncing else { continue }
+            guard !Task.isCancelled, mayRun(), !mail.isSyncing, mail.maySyncAfter(Self.interval) else { continue }
             await mail.refresh()
         }
     }

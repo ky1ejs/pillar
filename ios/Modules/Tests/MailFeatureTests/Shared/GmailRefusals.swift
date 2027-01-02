@@ -7,6 +7,12 @@ enum GmailRefusals {
         reason: "accessNotConfigured", status: "PERMISSION_DENIED", details: ["SERVICE_DISABLED"]))
     static let scopeMissing = GmailError.http(status: 403, reason: GmailErrorReason(
         reason: "insufficientPermissions", status: "PERMISSION_DENIED", details: ["ACCESS_TOKEN_SCOPE_INSUFFICIENT"]))
+
+    static func rateLimited(retryAfter: Duration) -> GmailError {
+        var reason = GmailErrorReason(reason: "rateLimitExceeded")
+        reason.retryAfter = retryAfter
+        return .http(status: 403, reason: reason)
+    }
 }
 
 /// A syncer that fails with `error` while it is set, and succeeds once it is nil.

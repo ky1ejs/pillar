@@ -14,11 +14,15 @@ enum InboxStateID {
 public struct InboxPlaceholder: View {
     let mail: MailModel
     let onGrantAccess: (() async -> Void)?
+    let onRetry: () async -> Void
 
-    /// - Parameter onGrantAccess: asks Google again for access to Gmail, then syncs; nil offers no button for it.
-    public init(mail: MailModel, onGrantAccess: (() async -> Void)?) {
+    /// - Parameters:
+    ///   - onGrantAccess: asks Google again for access to Gmail, then syncs; nil offers no button for it.
+    ///   - onRetry: what Try Again does; nil only syncs.
+    public init(mail: MailModel, onGrantAccess: (() async -> Void)?, onRetry: (() async -> Void)? = nil) {
         self.mail = mail
         self.onGrantAccess = onGrantAccess
+        self.onRetry = onRetry ?? { await mail.refresh() }
     }
 
     public var body: some View {
@@ -55,7 +59,7 @@ public struct InboxPlaceholder: View {
         if mail.offersGmailAccess, let onGrantAccess {
             GrantAccessButton(action: onGrantAccess).buttonStyle(.borderedProminent)
         }
-        Button("Try Again") { Task { await mail.refresh() } }
+        Button("Try Again") { Task { await onRetry() } }
             .accessibilityIdentifier(InboxStateID.retry)
     }
 }

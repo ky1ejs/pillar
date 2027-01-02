@@ -1,12 +1,13 @@
 import AppKit
 import MailFeature
 import Observation
+import PillarAuthLive
 import PillarRoot
 import SwiftUI
 
-/// When the Mac app syncs besides its launch's and the mail window's own: when it comes forward, when the network comes
-/// back, on Get New Mail and every `MailSyncTimer.interval` (decision 0198). The Mac has no push yet, so these are all
-/// that keep its mail current.
+/// When the Mac app syncs besides its launch's and the mail window's own: when it comes forward, when the Mac wakes, when
+/// the network comes back, on Get New Mail and every `MailSyncTimer.interval` (decision 0198). The Mac has no push yet, so
+/// these are all that keep its mail current.
 ///
 /// Every one of them waits for a window of mail to be open, and for the Mac to be awake, and a signed-out, signing-in or
 /// unconfigured app has no mail to sync. A timer started in a window that closes, or by a sign-in that ends, is
@@ -16,6 +17,7 @@ final class SyncSchedule {
     private let session: AppSession
     private let mail: MailModel
     @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let isOnline: @Sendable () async -> Bool
     /// The main windows on screen.
     private(set) var windowsOpen = 0
     private(set) var isAsleep = false
@@ -23,11 +25,17 @@ final class SyncSchedule {
     /// nothing: the window's first sync is the launch's.
     @ObservationIgnored private var wasInactive = false
 
-    /// - Parameter clock: what the timer waits on. Tests pass a `ManualClock`.
-    init(session: AppSession, mail: MailModel, clock: any Clock<Duration> = ContinuousClock()) {
+    /// - Parameters:
+    ///   - clock: what the timer waits on. Tests pass a `ManualClock`.
+    ///   - isOnline: whether the network is usable, asked as the Mac wakes.
+    init(
+        session: AppSession, mail: MailModel, clock: any Clock<Duration> = ContinuousClock(),
+        isOnline: @escaping @Sendable () async -> Bool = NetworkMonitor.isUp
+    ) {
         self.session = session
         self.mail = mail
         self.clock = clock
+        self.isOnline = isOnline
     }
 
     /// Whether a sync may start: a window is open, the Mac is awake and someone is signed in.
@@ -35,7 +43,13 @@ final class SyncSchedule {
 
     func windowAppeared() { windowsOpen += 1 }
     func windowDisappeared() { windowsOpen = max(0, windowsOpen - 1) }
-    func macSlept(_ asleep: Bool) { isAsleep = asleep }
+
+    /// Waking syncs at once if the network is there: it may have come back while the Mac still counted as asleep, or never
+    /// have gone. Otherwise its return syncs.
+    func macSlept(_ asleep: Bool) {
+        isAsleep = asleep
+        if !asleep { Task { if await isOnline() { await resume() } } }
+    }
 
     /// Syncs every interval until cancelled. The window's task runs it while `maySync` holds and restarts it, with a whole
     /// interval to wait, when that changes: a Mac that wakes does not run the syncs it slept through.
@@ -52,28 +66,13 @@ final class SyncSchedule {
         return wasInactive
     }
 
-    /// The app came forward: recovers the sign-in (`AuthModel.resume`), and once that has a session, syncs if `syncs`: if the
-    /// app had been left.
-    func appBecameActive(syncing syncs: Bool) async {
+    /// Recovers the sign-in (`AuthModel.resume`), and once that has a session, syncs, which also sends what was queued:
+    /// for Get New Mail (Shift-Command-N), the network's return, a wake and coming forward.
+    /// - Parameter syncs: false only recovers the sign-in, for an app that comes forward and hadn't been left.
+    func resume(syncing syncs: Bool = true) async {
         await session.auth.resume {
             if syncs, self.maySync { await self.mail.refresh() }
         }
-    }
-
-    /// The network came back: recovers the sign-in, then syncs, which sends what was queued while it was down.
-    func networkReturned() async {
-        await session.auth.resume {
-            if self.maySync { await self.mail.refresh() }
-        }
-    }
-
-    /// Whether the Mailbox menu's Get New Mail can run.
-    var canGetNewMail: Bool { maySync }
-
-    /// Get New Mail (Shift-Command-N).
-    func getNewMail() async {
-        guard canGetNewMail else { return }
-        await mail.refresh()
     }
 }
 

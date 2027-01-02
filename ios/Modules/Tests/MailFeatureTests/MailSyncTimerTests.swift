@@ -1,5 +1,7 @@
 import Foundation
 import PillarStore
+import PillarSync
+import Synchronization
 import Testing
 @testable import MailFeature
 
@@ -91,6 +93,39 @@ struct MailSyncTimerTests {
         try await waitForMail("the sync") { syncer.calls == 1 }
         try await waitUntilAsleep()
         #expect(syncer.calls == 1)
+    }
+
+    /// After a refusal the timer skips intervals: five, or as many as Gmail's `Retry-After` fills. With no connection it
+    /// skips none.
+    @Test(arguments: [
+        (GmailError.http(status: 429), 5), (GmailError.http(status: 503), 5), (GmailError.needsSignIn, 5),
+        (GmailRefusals.scopeMissing, 5), (GmailRefusals.rateLimited(retryAfter: .seconds(60)), 5),
+        (GmailRefusals.rateLimited(retryAfter: .seconds(601)), 11), (URLError(.notConnectedToInternet), 0),
+    ] as [(any Error, Int)])
+    func itLeavesAGmailThatRefusesAlone(error: any Error, skipped: Int) async throws {
+        let failure = Mutex<(any Error)?>(error)
+        let syncer = ScriptedSyncer { if let error = failure.withLock({ $0 }) { throw error } else { .incremental } }
+        let mail = try mail(syncer)
+        let task = start(MailSyncTimer(mail: mail, clock: clock))
+        defer { task.cancel() }
+        func endInterval() async throws {
+            clock.advance(by: MailSyncTimer.interval)
+            try await waitUntilAsleep()
+        }
+        try await waitUntilAsleep()
+        try await endInterval()
+        #expect(syncer.calls == 1)
+
+        for _ in 0..<skipped { try await endInterval() }
+        #expect(syncer.calls == 1)
+        try await endInterval()
+        #expect(syncer.calls == 2)
+
+        // Anyone else may ask meanwhile, and a sync that works has the timer go on as before.
+        failure.withLock { $0 = nil }
+        await mail.refresh()
+        try await endInterval()
+        #expect(syncer.calls == 4)
     }
 
     @Test func aCancelledTimerSyncsNoMore() async throws {

@@ -46,7 +46,7 @@ struct MainWindowView: View {
         // phase can stay active throughout.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             let syncs = schedule.takeWasInactive()
-            Task { await schedule.appBecameActive(syncing: syncs) }
+            Task { await schedule.resume(syncing: syncs) }
         }
         .modifier(SyncsWhileOpen(schedule: schedule))
     }

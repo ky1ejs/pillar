@@ -297,6 +297,18 @@ struct GmailClientTests {
         #expect(reason.kind == .rateLimited)
     }
 
+    /// How long Gmail asks to be left alone reaches the caller whole, though the client's own retries wait no longer than
+    /// `maxDelay`.
+    @Test func aRateLimitKeepsItsRetryAfter() async throws {
+        let gmail = FakeGmail()
+        gmail.fail("profile", with: [429, 429, 429, 429, 429], retryAfter: "600", reason: "rateLimitExceeded")
+        guard case .http(429, let reason?) = await refusal(gmail) else {
+            Issue.record("Not a 429 with a reason")
+            return
+        }
+        #expect(reason.kind == .rateLimited && reason.retryAfter == .seconds(600))
+    }
+
     @Test func readsTheOlderAndTheNewerFormOnTheirOwn() async throws {
         let older = FakeGmail()
         older.refuse("profile", reason: "accessNotConfigured")

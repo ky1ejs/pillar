@@ -7,9 +7,9 @@ struct MailboxCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Mailbox") {
-            Button("Get New Mail") { Task { await schedule.getNewMail() } }
+            Button("Get New Mail") { Task { await schedule.resume() } }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(!schedule.canGetNewMail)
+                .disabled(!schedule.maySync)
         }
     }
 }
