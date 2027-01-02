@@ -478,3 +478,19 @@ Seconds for all of a test's cases. "Before" is main's job 162516334361, at `9599
 | 40 | `anInvalidBccStaysShownWithItsLineWhenTheControlClosesTheRows` (Compose) | 2.4 | 2.6 | As in 23 |
 
 The nine tests whose settle times became the signal (1 to 4, 8, 10, 32, 34 and 35) took 106.2 and 107.3 s in main's two comparable jobs and 43.5 s in #283's. The tests whose waits are negative, WebKit's or drawing's moved with the host.
+
+### 7.2 A web view for each test (2026-12-30, PILLAR-401)
+
+WebKit's share, the second cause above, is a new content process for each new web view. Locally a new `MailWebPage` costs about 0.85 s to its first loaded page and a load into one already made about 10 ms. A shared configuration, data store or process pool still gives one process per view, at the same cost. `MailWebPageTests` made 129 views that load a page. It now shares one plain page and one with no tracker list, reset before each test, across the tests a new view proves nothing for: 70 of the 129 (decision 0183 has which, and why the rest stay new). The numbers below are from runs that also shared the reference view, which the review then took back to a new view for each of its 10 calls, since no reset makes a used one lay a page out as a new one does (0183, point 6). Locally, over the 287 tests both sides ran, `MailWebPageTests` went from 101.2 s to 72.4, 73.8 and 70.2 s in three runs, its 24 changed tests from 53.1 to 23.1, 23.9 and 22.6 s, and the hosted bundle from 290.6 to 261.6, 262.3 and 253.8 s: about 30 s, which projected to about 35 s on CI. Measured on the Mac Studio, one run each side, the 24 changed tests' sum fell from 54.66 s in main's job 163184789692 and 62.74 s in job 162852658606 to 25.04 s in the change's job 163131906446 (29.6 and 37.7 s less), and `MailWebPageTests`' suite time from 104.4 and 117.5 s to 77.4 s (27.0 and 40.1 s less). The hosted bundle's wall time went from 350.6 s (305 tests) and 357.0 s (302) to 334.3 s (296), but one run each side can't show the bundle's gain: the 256 unchanged tests all three ran took 26.8 s more in the after job than in main's, and main's jobs vary by 100 s (0183 has the table). In the suite a new view cost about 0.37 s, not the probe's 0.85 s for views made back to back, so 0176's "about 100 s" for WebKit's share was high: at that rate the hosted bundle's roughly 170 views came to about 60 s locally, and about half of that is cut here. Of the 40 tests in 7.1, these gained most:
+
+| # in 7.1 | Test (cases) | Local before | Local after (A, B) |
+|---|---|---|---|
+| 6 | `misnestedPixelsMakeNoConnection` (8) | 11.3 | 5.1, 5.2 |
+| 2 | `aMailThatCappingDoesntFitIsZoomed` (12) | 5.2 | 0.5, 0.5 |
+| 19 | `theParsedMailsViewportIsRestored` (9) | 4.0 | 0.4, 0.5 |
+| 3 | `anImagesSpaceIsHeldBeforeItLoads` (11), its reference view (new again since) | 7.8 | 5.2, 5.1 |
+| 24 | `theWebViewIsAsTallAsAMailEndingIn` (7) | 3.0 | 0.3, 0.3 |
+| 33 | `aMailCantHideFromTheHeight` (6) | 2.6 | 0.2, 0.3 |
+| 10 | `aBoxTooWideForThePhoneIsCapped` (5) | 2.2 | 0.2, 0.2 |
+
+What is left of WebKit's share: `anImagesSpaceIsHeldBeforeItLoads`, `everyOddMailRendersInTheWebView` and `MailImagesTests` make a view for each case's images, about 14 s on CI, which a Debug hook to give a page new images could share. The content-process tests, the two that count heights from a first load and those that prove something across pages keep theirs (0183). `KeptMailPagesTests`' 27 s is fixed waits and navigation, not views.

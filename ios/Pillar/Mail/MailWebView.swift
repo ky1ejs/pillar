@@ -616,6 +616,44 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
 
     func endKeeping() { onKeptPageLost = nil }
 
+    #if DEBUG
+    /// For tests that share one page instead of making a new one each (PILLAR-401, decision 0183): a new web view costs
+    /// a new content process, about 0.8 s, and a load into this one about 10 ms. Puts the page back as `init` left it, so
+    /// nothing one test did reaches the next: no callbacks, the image check on, no load under way, nothing in its data
+    /// store (cookies, storage, WebKit's memory cache), a blank document in place of the last mail (its DOM, viewport,
+    /// rule lists and scripts), full size at no zoom or scroll, and nothing remembered of the last load. A load still
+    /// under way ends with the blank one's. Throws only if the blank document can't load, when the caller should make a
+    /// new page instead. The caller removes the view from its window and sets its frame, as for a new page.
+    func resetForNextTest() async throws {
+        onHeight = nil
+        onGiveUp = nil
+        onContentProcessEnd = nil
+        owner = nil
+        onKeptPageLost = nil
+        checksRemoteImages = true
+        webView.stopLoading()
+        let store = webView.configuration.websiteDataStore
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        try await load("")
+        // Forget the blank load as well: what a new page has before its first load. A measurement of it still under
+        // way ends at its next step, as when a newer one replaces it.
+        html = nil
+        height = nil
+        openingScale = nil
+        loadedAt = nil
+        reloads = 0
+        measurement += 1
+        measuredWidth = nil
+        fitsAgain = false
+        refitted = false
+        webView.pageZoom = 1
+        #if !os(macOS)
+        webView.scrollView.setZoomScale(1, animated: false)
+        webView.scrollView.contentOffset = .zero
+        #endif
+    }
+    #endif
+
     /// Undoes the reader's pinch zoom, so the mail opens again as a new page would. `pageZoom`, which fits a wide mail
     /// to the view, stays.
     func undoReaderZoom() {
