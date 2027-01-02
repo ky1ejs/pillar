@@ -43,6 +43,46 @@ grep -A1 -F -- "- name: $mark" "$WORKFLOW" | grep -qF "if: steps.decide.outputs.
   fail "testflight.yml has no step '$mark' that runs on the decision's ran=true"
 pass "the decide job's mark step is the one the script reads, and runs on ran=true"
 
+# The script takes every deployment in the testflight environment for the iPhone app's upload, so no other job may make
+# one: it names the environment with `deployment: false` (decision 0193). deploying FILE: the jobs that make deployments.
+deploying() {
+  awk '
+    function flush() { if (names && !quiet) print job }
+    /^  [A-Za-z0-9_-]+:/ { flush(); job = $1; sub(/:.*/, "", job); names = quiet = block = 0; next }
+    /^    environment:/ { names = block = 1; next }
+    /^    [^ #]/ { block = 0 }
+    block && /^      deployment: false( *#.*)?$/ { quiet = 1 }
+    END { flush() }' "$1" | sort | tr '\n' ' '
+}
+[ "$(deploying "$WORKFLOW")" = "upload " ] ||
+  fail "the jobs that make testflight deployments are '$(deploying "$WORKFLOW")', not upload alone: give the other 'deployment: false'"
+# The check itself, on made-up jobs: the short form, the long one without the line, and the line outside the block.
+cat >"$tmp/jobs.yml" <<'EOF'
+jobs:
+  none:
+    runs-on: xcode-27
+  short:
+    environment: testflight
+  long:
+    environment:
+      name: testflight
+    steps: []
+  quiet:
+    environment:
+      name: testflight
+      deployment: false
+  elsewhere:
+    environment:
+      name: testflight
+    env:
+      deployment: false
+EOF
+[ "$(deploying "$tmp/jobs.yml")" = "elsewhere long short " ] || fail "deploying read the made-up jobs as '$(deploying "$tmp/jobs.yml")'"
+pass "only the iPhone app's upload job makes deployments in the testflight environment"
+# Neither upload waits for the other, or a failed one would skip the other.
+! grep -E '^ +(needs:.*|- )\bupload(-mac)?\b' "$WORKFLOW" || fail "a job in testflight.yml needs an upload job"
+pass "no job waits for an upload job"
+
 # --- a repository with history ----------------------------------------------------------------------------------------
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1

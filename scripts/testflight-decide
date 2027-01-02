@@ -8,10 +8,10 @@
 # It prints `release=true` or `release=false`, and appends the same line to GITHUB_OUTPUT when that is set. Each
 # answer comes with a ::notice::, ::warning:: or ::error:: line saying why, which GitHub shows on the run.
 #
-# A release is the UI suite and then the upload. The last upload is the newest deployment GitHub recorded for the
-# testflight environment on main that has a `success` status: the upload job is the only job that names that
-# environment, GitHub records a deployment each time it starts and sets its status as the job ends, so a `success`
-# is an upload that finished. Its time is that status's, and its commit the deployment's. A failed upload doesn't
+# A release is the UI suite and then the uploads. The last upload is the iPhone app's: the newest deployment GitHub
+# recorded for the testflight environment on main that has a `success` status. The upload job is the only job that makes
+# deployments there (a Mac upload names the environment with `deployment: false`, decision 0193): GitHub records one each
+# time it starts and sets its status as the job ends, so a `success` is an upload that finished. Its time is that status's, and its commit the deployment's. A failed upload doesn't
 # count, so the push that fixes it releases at once.
 #
 # - A push to main releases when the last upload finished more than an hour ago, or there is none. If GitHub doesn't

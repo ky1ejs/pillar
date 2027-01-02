@@ -1,6 +1,6 @@
 # TestFlight
 
-The TestFlight workflow (`.github/workflows/testflight.yml`) builds main on GitHub's macOS runner, signs it with the certificate and profile kept in a private match repo, and uploads it to the app's internal TestFlight group. Decision [0029](decisions/0029-testflight-from-github-runner.md) says why it runs there and not on the mac studio, and [0031](decisions/0031-testflight-signs-with-match.md) why it signs with fastlane match.
+The TestFlight workflow (`.github/workflows/testflight.yml`) builds the iPhone app and the Mac app from main on GitHub's macOS runner, signs them with the certificates and profiles kept in a private match repo, and uploads them to TestFlight, each in a job of its own (`upload` and `upload-mac`). Decision [0029](decisions/0029-testflight-from-github-runner.md) says why it runs there and not on the mac studio, and [0031](decisions/0031-testflight-signs-with-match.md) why it signs with fastlane match.
 
 ## Uploads stay off until the setup below is done
 
@@ -12,6 +12,8 @@ gh variable set TESTFLIGHT_READY --body false --repo ky1ejs/pillar
 
 ## When it runs
 
+Each release uploads both apps, also when a change touches only one of them.
+
 - On a push to main that changes `ios/` or `.xcode-version`. A change to the scripts or the workflow alone waits for the next app change, the monthly run or a run by hand.
 - Every 15 minutes, at 7, 22, 37 and 52 past (the "hourly run"), to ship what a push held (below).
 - At 09:23 UTC on the 1st of each month, so TestFlight always holds a build younger than its 90-day limit. GitHub turns both schedules off after 60 days with no activity in the repo.
@@ -19,7 +21,7 @@ gh variable set TESTFLIGHT_READY --body false --repo ky1ejs/pillar
 
 ### At most one release an hour
 
-A release is the UI suite with the launch check, and then the upload ([0146](decisions/0146-testflight-releases-at-most-once-an-hour.md)). The `decide` job runs `scripts/testflight-decide` first, on Linux, and `runner`, `ui-tests` and `upload` run only when it answers `release=true`. It reads the last successful upload from the deployments GitHub records for the `testflight` environment: a failed upload, or a red UI run, doesn't count, so the push that fixes one releases at once.
+A release is the UI suite with the launch check, and then the two uploads ([0146](decisions/0146-testflight-releases-at-most-once-an-hour.md)). The `decide` job runs `scripts/testflight-decide` first, on Linux, and `runner`, `ui-tests`, `upload` and `upload-mac` run only when it answers `release=true`. It reads the iPhone app's last successful upload from the deployments GitHub records for the `testflight` environment: a failed upload, or a red UI run, doesn't count, so the push that fixes one releases at once.
 
 - **A push** releases when the last successful upload finished more than an hour ago. Otherwise it is held, in seconds, and a notice on the run names the upload that holds it and the time from which a release may run again. If GitHub's deployments can't be read, the push releases, with a warning.
 - **The hourly run** releases when main's app differs from the last upload's, that upload finished more than an hour ago, by the same clock as a push, and no run since has run the UI suite to an end on main's app. No release starts within an hour of the last upload, so under steady merging releases come about every R + 60 to R + 75 minutes, where R is a release's own time: 95 to 110 for a 35-minute release, 160 to 175 for a 100-minute one (0146, "How often"). A held change ships within 15 minutes of the hour being up, an unchanged main is never shipped again, and a red main waits for the next push or a run by hand: each hourly run that holds for that reason runs the `decide` job's mark step, and the next one reads the newest run on main's app, so it knows however long main has been red. If it can't read what it needs, it releases nothing and fails, so the run shows red.
@@ -29,9 +31,22 @@ A held push gets no UI run of its own: the next release runs the suite on the ne
 
 It never runs on a pull request. One run goes at a time, and is never cancelled halfway: a push that lands during a run waits for it, and when a newer push lands too, GitHub cancels the older waiting run, whose commit then shows a cancelled TestFlight run; the newest commit's run covers it. Any run that queues replaces a waiting one, the hourly run and a run by hand included: the replaced push's change is in main's newest commit, so the run that replaced it ships it, or, if that run doesn't release (an hourly run inside the hour, or a run by hand on another branch), a later hourly run does ([0146](decisions/0146-testflight-releases-at-most-once-an-hour.md)).
 
+### When one upload fails
+
+`upload` and `upload-mac` start side by side once `ui-tests` has passed. Neither needs the other, so neither skips or fails the other.
+
+- **The iPhone's upload fails:** the Mac's goes on. The run is red, and the next push that changes the app releases at once, with both uploads.
+- **The Mac's upload fails:** the iPhone's goes on and the hour counts from it as usual. The run is red. The next release uploads the Mac app again; to try sooner, re-run the run's failed jobs, which repeats only `upload-mac`.
+- **The run is cancelled:** GitHub cancels a whole run, so both uploads stop, except one that has finished. Nothing stays behind, since each runner is thrown away after its job.
+- **`ui-tests` fails, or `TESTFLIGHT_READY` isn't `true`:** neither upload runs.
+
+The next release waits for both jobs to end. So `upload-mac` has a limit of 35 minutes, which ends before the hour after an iPhone upload does unless the job waits long for a runner.
+
+The `testflight` environment's deployments are the iPhone's uploads only: `upload-mac` names the environment with `deployment: false`, or `scripts/testflight-decide` would take a Mac upload for a release ([0193](decisions/0193-mac-uploads-have-no-switch-of-their-own-and-make-no-deployment.md)).
+
 ## The UI tests run first
 
-Each run that releases starts with the `ui-tests` job, which runs the whole UI suite and then the launch check, installing and launching the Release build on the same simulator (`scripts/test-ios --ui-and-launch`), on the Mac Studio or GitHub's runner, as the `runner` job chooses ([0050](decisions/0050-macos-jobs-choose-the-mac-studio-or-github.md), [0168](decisions/0168-the-launch-check-runs-in-the-release-run-not-in-a-pull-request.md)). The `upload` job needs it, so it runs only after `ui-tests` passed for the same commit; a failed, cancelled or skipped `ui-tests` skips the upload ([0139](decisions/0139-testflight-runs-the-ui-suite-before-the-upload.md)). A Release build that doesn't build or launch fails `ui-tests` as a failed UI test does, and holds the upload the same way. This is where main's UI run lives, since no pull request runs the UI tests ([0137](decisions/0137-pull-requests-run-no-ui-tests-and-main-runs-them-in-ui-tests.md)): on a push to main, only when `ios/**` or `.xcode-version` changed and the push isn't held, and on the hourly run that ships a held one. A run by hand on another branch skips `ui-tests` and `upload`, so run it on main. While the Mac Studio is down, `ui-tests` waits queued for it and no upload happens; setting `MAC_CI_RUNNER` to `github` moves it to GitHub's runner. `ui-tests` runs even while `TESTFLIGHT_READY` is off, and reads no secret; only `upload` uses the `testflight` environment, on GitHub's runner. Uploads come about 23 to 46 minutes after a merge that releases, up to about two hours after one that is held, and none comes while main's UI run is red.
+Each run that releases starts with the `ui-tests` job, which runs the whole UI suite and then the launch check, installing and launching the Release build on the same simulator (`scripts/test-ios --ui-and-launch`), on the Mac Studio or GitHub's runner, as the `runner` job chooses ([0050](decisions/0050-macos-jobs-choose-the-mac-studio-or-github.md), [0168](decisions/0168-the-launch-check-runs-in-the-release-run-not-in-a-pull-request.md)). The `upload` and `upload-mac` jobs need it, so they run only after `ui-tests` passed for the same commit; a failed, cancelled or skipped `ui-tests` skips both ([0139](decisions/0139-testflight-runs-the-ui-suite-before-the-upload.md)). A Release build that doesn't build or launch fails `ui-tests` as a failed UI test does, and holds the upload the same way. This is where main's UI run lives, since no pull request runs the UI tests ([0137](decisions/0137-pull-requests-run-no-ui-tests-and-main-runs-them-in-ui-tests.md)): on a push to main, only when `ios/**` or `.xcode-version` changed and the push isn't held, and on the hourly run that ships a held one. A run by hand on another branch skips `ui-tests` and both uploads, so run it on main. While the Mac Studio is down, `ui-tests` waits queued for it and no upload happens; setting `MAC_CI_RUNNER` to `github` moves it to GitHub's runner. `ui-tests` runs even while `TESTFLIGHT_READY` is off, and reads no secret; only `upload` and `upload-mac` use the `testflight` environment, on GitHub's runner. Uploads come about 23 to 46 minutes after a merge that releases, up to about two hours after one that is held, and none comes while main's UI run is red.
 
 Swift packages resolve from `ios/project.yml`'s exact pins, but their own dependencies float within their manifests' ranges until a `Package.resolved` is committed (PILLAR-31), so two uploads of the same commit can differ there.
 
@@ -48,13 +63,14 @@ Swift packages resolve from `ios/project.yml`'s exact pins, but their own depend
    - checks that the archived app carries the four settings from `config`;
    - exports with manual signing and uploads with the API key. Xcode picks the next free build number, so nothing in the repo is bumped;
    - when it exits, passed or failed, deletes the keychain, puts the search list back, and deletes the key file and the signing xcconfig. A keychain it can't delete fails the run.
-3. `upload mac`, for the Mac app ([0159](decisions/0159-the-mac-upload-sends-the-package-it-checked-with-a-build-number-from-the-clock.md)). No workflow runs it yet ([the Mac section](#the-mac-app)):
+3. `upload mac`, for the Mac app ([0159](decisions/0159-the-mac-upload-sends-the-package-it-checked-with-a-build-number-from-the-clock.md)). The `upload-mac` job runs it ([the Mac section](#the-mac-app)):
    - needs the same settings, and stops, naming the setting, if one is missing;
    - stops if another Mac upload runs as the same user, on any checkout;
    - makes a temporary keychain of its own, as above;
    - runs the same read-only match with `--platform macos --additional_cert_types mac_installer_distribution`, for the Apple Distribution certificate, the Mac installer certificate and the `match AppStore dev.kylejs.pillar macos` profile. It stops, naming the one that is missing, before anything is built. match's output holds the certificates' owner, so the log gets only its errors;
    - archives `PillarMac` in Release with manual signing: the distribution identity for every target, and the profile for the app target only, through a git-ignored `ios/Config/PillarMacSigning.local.xcconfig`. The build number is the UTC date and time ([below](#build-numbers));
    - checks the archived app: it carries the four settings from `config`; `codesign --verify --deep --strict` passes; the Apple Distribution certificate signed it; it has the App Sandbox; and its entitlements are the ones in `ios/PillarMac/PillarMac.entitlements`, with the Keychain access group a sign-in is kept in ([0195](decisions/0195-the-mac-app-keeps-its-sign-in-in-the-data-protection-keychain.md)), plus the application and team identifiers the profile adds. An entitlement that differs is named, without its value, which holds the team;
+   - checks the archived app's icon with `scripts/check-mac-icon`, since App Store Connect refuses a package without one only at the upload ([0160](decisions/0160-the-mac-apps-icon-is-an-asset-catalogue-set-made-from-the-iphones-by-a-script-with-every-size-in-its-icns.md));
    - exports the installer package to a file, with no key, and checks it: `pkgutil --check-signature` passes, the Mac installer certificate signed it, and the app in it passes the same signature and entitlement checks as the archived one;
    - uploads that file with `xcrun altool --upload-package` and the API key;
    - when it exits, passed, failed or stopped by a signal, does the same cleanup, and also deletes the archive, the package and the profile match installed. A profile that was there before the run stays, and so does another session's keychain in the search list.
@@ -226,9 +242,22 @@ The app's App Store Connect record and its internal TestFlight group, which gets
 
 ## The Mac app
 
-Decision [0127](decisions/0127-mac-builds-reach-kyle-through-testflight-with-the-iphone-apps-bundle-id.md) sends Mac builds through TestFlight with the iPhone app's bundle ID, `dev.kylejs.pillar`, and the same App Store Connect record. `scripts/testflight upload mac` is in place ([What it does](#what-it-does)), and nothing runs it yet: PILLAR-284 adds the workflow's `upload-mac` job, which runs only while the repository variable `TESTFLIGHT_MAC_READY` is `true` ([0128](decisions/0128-three-workflows-change-for-the-mac-app.md)).
+Decision [0127](decisions/0127-mac-builds-reach-kyle-through-testflight-with-the-iphone-apps-bundle-id.md) sends Mac builds through TestFlight with the iPhone app's bundle ID, `dev.kylejs.pillar`, and the same App Store Connect record. The workflow's `upload-mac` job runs `scripts/testflight upload mac` ([What it does](#what-it-does)) with every release. It has no switch of its own ([0193](decisions/0193-mac-uploads-have-no-switch-of-their-own-and-make-no-deployment.md)).
 
-This section covers the owner's lanes, the expiry check and the setup.
+**To stop Mac uploads** if they go wrong, merge a pull request that removes the `upload-mac` job from `.github/workflows/testflight.yml`. The iPhone's uploads go on. `TESTFLIGHT_READY` set to `false` stops both.
+
+The job runs on GitHub's `xcode-27` runner, which is thrown away after each job, so a cancelled upload leaves nothing behind. Never move it to the Mac Studio before PILLAR-377 has merged, which cleans up after a cancelled upload there.
+
+### Installing a build on a Mac
+
+The Mac needs Apple silicon and macOS 27 or later.
+
+1. Install [TestFlight](https://apps.apple.com/us/app/testflight/id899247664) from the Mac App Store, and open it signed in with the Apple Account that is the internal group's tester.
+2. Choose Pillar and click Install. TestFlight can also install later builds by itself.
+
+The TestFlight build is signed with the team, so it has the Keychain access group and can keep a sign-in ([0195](decisions/0195-the-mac-app-keeps-its-sign-in-in-the-data-protection-keychain.md)). A build made by hand needs the team too: `docs/mac-sign-in.md` says how.
+
+The Mac builds should reach the internal group with nothing to do on the website. Apple says that [automatic distribution](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/), which the group has, delivers builds to all its members, but doesn't say that it covers a second platform, so check it on the first build. If the build is in App Store Connect under TestFlight, macOS, and not in the group, open the group, click the add button (+) next to Builds and choose it.
 
 ### What the Mac app signs with
 
@@ -266,11 +295,7 @@ In this order, as decision PILLAR-D114 asks of Kyle:
 
 1. In App Store Connect, open the Pillar app (`dev.kylejs.pillar`) and add the macOS platform to it, so the same record takes Mac builds.
 2. On your Mac, with the iPhone app's `create_signing` already run, from `ios/` with `MATCH_GIT_URL` and `FASTLANE_TEAM_ID` exported in a subshell (and `MATCH_PASSWORD` only if the login keychain doesn't hold the passphrase), run `bundle exec fastlane create_mac_signing`.
-3. After PILLAR-284 merges, turn the Mac upload on, then run the TestFlight workflow by hand from the Actions tab and check its `upload-mac` job is green:
-
-   ```
-   gh variable set TESTFLIGHT_MAC_READY --body true --repo ky1ejs/pillar
-   ```
+3. Check that the `upload-mac` job of the next release is green. To start one at once, run the TestFlight workflow by hand on main from the Actions tab.
 
 No new secret is needed. The Mac upload reads the ones the iPhone upload reads, from the `testflight` environment: `MATCH_GIT_URL`, `MATCH_GIT_TOKEN`, `MATCH_PASSWORD`, `APP_STORE_CONNECT_KEY`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APPLE_TEAM_ID` and the four `PILLAR_*` ones. The read token already reads the whole match repo, and the Mac files are encrypted with the same `MATCH_PASSWORD`.
 
