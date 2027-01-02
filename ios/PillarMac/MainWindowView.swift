@@ -32,8 +32,10 @@ struct MainWindowView: View {
         .onChange(of: scenePhase, initial: true) {
             // Companies in the inbox are looked up only while the app is in use (decision 0157).
             mail.domainIcons?.isActive = scenePhase == .active
-            // A session that couldn't be read or refreshed, and a code the mail service hasn't taken, as Settings says.
-            if scenePhase == .active { Task { await auth.resume() } }
+        }
+        // Tries the sign-in again when the app comes forward, as Settings says. The window's phase can stay active throughout.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await auth.resume() }
         }
     }
 }

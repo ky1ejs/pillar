@@ -22,6 +22,14 @@ struct MainWindowTests {
         try await eventually(seen: { "The windows are \(shown().map(\.title))." }) { shown().count == 2 }
         let settings = try #require(shown().first { $0.title != "Pillar" })
         #expect(settings.contentLayoutRect.size == CGSize(width: 480, height: 300))
+        // While Settings is open, a closed main window comes back by a click on the Dock icon, and from the Window menu.
+        for byTheDock in [true, false] {
+            try #require(shown().first { $0 != settings }).performClose(nil)
+            try await eventually { shown() == [settings] }
+            if byTheDock { _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: true) }
+            if !byTheDock { NSApp.windowsMenu.map { $0.performActionForItem(at: $0.indexOfItem(withTitle: "Main Window")) } }
+            try await eventually { shown().count == 2 }
+        }
         settings.close()
         try await eventually { shown().map(\.title) == ["Pillar"] }
     }

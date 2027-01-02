@@ -24,4 +24,6 @@ Then:
 
 If the sign-in screen says that something isn't set, it names the setting that is missing. `DEVELOPMENT_TEAM` there means that the build was signed with no team.
 
+If it says that Pillar couldn't save the sign-in to the Keychain, Google's page worked and macOS refused the save, so the connection isn't the cause. Check three things on PillarMac's Signing & Capabilities tab: the team is the one that owns `dev.kylejs.pillar`, Xcode shows no signing error, and the provisioning profile allows Keychain Sharing. Then build and sign in again.
+
 This build has the bundle ID of a Pillar installed from TestFlight, so the two share their mail on this Mac and their sign-in. Signing out of one erases the other's mail. Quit one before you run the other.

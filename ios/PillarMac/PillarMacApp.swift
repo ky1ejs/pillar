@@ -5,6 +5,8 @@ import SwiftUI
 
 @main
 struct PillarMacApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
     @State private var session: AppSession
     @State private var mail: MailModel
     // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
@@ -20,11 +22,13 @@ struct PillarMacApp: App {
     }
 
     var body: some Scene {
-        // One window, never a second copy. Closing it quits the app, as macOS does for an app with a single window.
+        // Never a second copy. Closing it quits the app, unless Settings is open: the Dock icon and Window menu then reopen it.
         Window("Pillar", id: "main") {
             MainWindowView(session: session, mail: mail)
+                .onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
         }
         .defaultSize(width: 1100, height: 720)
+        .commands { CommandGroup(before: .singleWindowList) { Button("Main Window") { openWindow(id: "main") } } }
         Settings {
             SettingsView(session: session, mail: mail)
         }
@@ -45,5 +49,14 @@ struct PillarMacApp: App {
     ) -> AppRoot {
         AppRoot(
             arguments: arguments, info: info, environment: environment, platform: platform, endsAtSignOut: { _, _ in {} })
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var openMainWindow = {}
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !app.windows.contains(where: { $0.identifier?.rawValue == "main" && $0.isVisible }) { openMainWindow() }
+        return true
     }
 }

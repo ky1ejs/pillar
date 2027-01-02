@@ -183,10 +183,11 @@ extension MacRootTests {
         let main = TestWindow(InPhase(app: app, content: MainWindowView(session: session, mail: mail)))
         let settings = TestWindow(SettingsView(session: session, mail: mail))
         defer { main.close(); settings.close() }
+        app.phase = .active
         try await eventually(seen: { settings.text }) { settings.text.contains("Pillar can't read its saved sign-in yet.") }
 
         secrets.isLocked.withLock { $0 = false }
-        app.phase = .active
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
 
         try await eventually(seen: { settings.text }) { settings.text.contains("The mail service has the sign-in.") }
         try await eventually { session.auth.state == .signedIn }
@@ -267,7 +268,7 @@ private final class LockableSecrets: SecretStore {
     func delete(_ key: String) throws { try open().delete(key) }
 }
 
-/// Whether the app is in front, which a window of a test's own never learns.
+/// The window's phase, which a window of a test's own never learns. It says nothing of whether the app is in front.
 @MainActor @Observable
 private final class Phase {
     var phase = ScenePhase.inactive

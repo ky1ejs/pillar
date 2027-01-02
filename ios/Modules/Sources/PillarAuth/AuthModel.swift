@@ -1071,6 +1071,8 @@ public final class AuthModel {
         switch error {
         case .cancelled: nil
         case .needsSignIn: .sessionEnded
+        case .unavailable("com.google.GIDSignIn", -2): // `GoogleErrorClassifier.keychainCode`: the save failed
+            .failed("Pillar couldn't save the sign-in to the Keychain (com.google.GIDSignIn -2). Try again.")
         case .unavailable(let domain, let code):
             .failed("Couldn't reach Google (\(domain) \(code)). Check the connection and try again.")
         case .failed(let domain, let code):
