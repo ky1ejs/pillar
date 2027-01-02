@@ -19,14 +19,14 @@ struct MacRootTests {
     static let fixture = ["t-lunch", "t-alias", "t-news", "t-garden", "t-receipt"]
 
     /// Where a launch here keeps files, a folder for each test.
-    private let folder = FileManager.default.temporaryDirectory.appending(path: "MacRoot-\(UUID().uuidString)")
+    let folder = FileManager.default.temporaryDirectory.appending(path: "MacRoot-\(UUID().uuidString)")
 
     /// A launch on the fakes, as a test host's: its mail is in memory, since with a store on disk the launch waits on the
     /// search index's fill, and the run fails on that priority inversion (PILLAR-383). A test host's Gmail is offline, so this
     /// serves the fixture that a launch by hand gets.
-    private func launch(_ auth: String) -> AppRoot {
+    func launch(_ auth: String, service: String = "ok") -> AppRoot {
         let root = PillarMacApp.makeRoot(
-            arguments: ["--pillar-fake-auth=\(auth)"], info: [:], environment: ProcessInfo.processInfo.environment,
+            arguments: ["--pillar-fake-auth=\(auth)", "--pillar-fake-service=\(service)"], info: [:], environment: ProcessInfo.processInfo.environment,
             platform: .mac(makeGoogle: { _ in
                 Issue.record("A launch on fakes built the Google client")
                 return FakeGoogleSignInClient()
@@ -41,7 +41,7 @@ struct MacRootTests {
         return root
     }
 
-    private func cleanUp() {
+    func cleanUp() {
         FakeGmailServer.serve(.offline)
         try? FileManager.default.removeItem(at: folder)
     }
@@ -152,7 +152,8 @@ struct MacRootTests {
             arguments: [], info: configuredInfo, environment: [:],
             platform: .mac(
                 makeGoogle: { _ in FakeGoogleSignInClient() },
-                makeSecrets: { stores.append([$0, $1]); return InMemorySecretStore() }, folders: { files }))
+                makeSecrets: { stores.append([$0, $1]); return InMemorySecretStore() }, configProblem: { nil },
+                folders: { files }))
         #expect(stores == [["dev.kylejs.pillar.mac.auth", nil]])
         root.mail.drafts.save(Draft(id: UUID(), to: "ada@example.com"))
         for file in ["Draft.json", "Attachments"] {
@@ -226,81 +227,10 @@ struct MacRootTests {
         #expect((12...16).contains(whites.count), "\(whites) of the 80 pixels down the dot's middle are white")
     }
 
-    private var files: AppFolders {
+    /// The app's own folders, in the test's. The store is in memory, as above.
+    var files: AppFolders {
         AppFolders(
             store: nil, draft: folder.appending(path: "Draft.json"), attachments: folder.appending(path: "Attachments"),
             remoteImages: folder.appending(path: "RemoteImages"))
-    }
-
-    private func eventually(_ condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(20)
-        while try !condition() {
-            try #require(ContinuousClock.now < deadline, "It didn't happen in 20 s")
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
-}
-
-/// A view in a window of its own that isn't on screen.
-@MainActor
-private final class TestWindow {
-    private let window: NSWindow
-
-    init(_ view: some View) {
-        window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 1100, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: view)
-        window.layoutIfNeeded()
-    }
-
-    func close() { window.close() }
-
-    /// The window's lists, from the leading edge.
-    var tables: [NSTableView] { PillarMacTests.tables(in: window.contentView ?? NSView()) }
-
-    /// How many rows each list has.
-    var lists: [Int] { tables.map(\.numberOfRows) }
-
-    /// The view that lays out the columns.
-    var columns: NSSplitView? {
-        func split(in view: NSView) -> NSSplitView? {
-            (view as? NSSplitView) ?? view.subviews.lazy.compactMap(split).first
-        }
-        return window.contentView.flatMap(split)
-    }
-
-    /// What VoiceOver reads of each row of `table`. SwiftUI makes that only once something asks for it, as VoiceOver does by
-    /// setting `AXEnhancedUserInterface`, and its elements answer without declaring `NSAccessibilityProtocol`.
-    func labels(ofRowsIn table: NSTableView) throws -> [String] {
-        func ask(_ asks: Bool) {
-            NSApplication.shared.perform(
-                NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: asks, with: "AXEnhancedUserInterface")
-        }
-        func value(_ key: String, of object: NSObject) -> Any? {
-            object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
-        }
-        func label(_ object: NSObject) -> String {
-            let children = value("accessibilityChildren", of: object) as? [NSObject] ?? []
-            return ([value("accessibilityLabel", of: object) as? String ?? ""] + children.map(label)).joined(separator: " ")
-        }
-        ask(true)
-        defer { ask(false) }
-        return try (0..<table.numberOfRows).map {
-            label(try #require(table.rowView(atRow: $0, makeIfNecessary: true))).trimmingCharacters(in: .whitespaces)
-        }
-    }
-
-    func resize(to size: CGSize) {
-        window.setContentSize(size)
-        window.layoutIfNeeded()
-    }
-
-    /// Whether something in the window took a press of the Return key.
-    func pressReturn() throws -> Bool {
-        let event = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
-            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
-        return window.performKeyEquivalent(with: event)
     }
 }

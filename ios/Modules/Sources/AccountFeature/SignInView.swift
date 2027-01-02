@@ -2,7 +2,8 @@ import PillarAuth
 import PillarUI
 import SwiftUI
 
-/// The signed-out screen: one "Sign in with Google" button, with what went wrong above it.
+/// The signed-out screen: one "Sign in with Google" button, with what went wrong above it. In a Mac's window it stands in the
+/// middle, and Return presses the button.
 public struct SignInView: View {
     let state: AuthState
     let signIn: () -> Void
@@ -22,9 +23,9 @@ public struct SignInView: View {
 
     public var body: some View {
         VStack(spacing: 16) {
-            Spacer()
+            if Look.fillsTheScreen { Spacer() }
             // Posts letters while the sign-in is under way.
-            PillarMark(height: 88, posting: state == .signingIn)
+            PillarMark(height: Look.markHeight, posting: state == .signingIn)
                 .accessibilityHidden(true)
             PillarWordmark(height: 36)
                 .foregroundStyle(Theme.textPrimary)
@@ -33,28 +34,54 @@ public struct SignInView: View {
             Text("Sign in with the Google account whose mail Pillar shows.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.textSecondary)
-            Spacer()
+            if Look.fillsTheScreen { Spacer() }
             notice
             Button(action: signIn) {
                 HStack {
-                    if state == .signingIn { ProgressView() }
+                    if state == .signingIn { ProgressView().controlSize(Look.progressSize) }
                     Text("Sign in with Google")
                 }
-                .frame(maxWidth: .infinity)
-                .foregroundStyle(Theme.onTint)
+                .frame(minWidth: Look.buttonWidth, maxWidth: Look.fillsTheScreen ? .infinity : nil)
+                .foregroundStyle(canSignIn ? Theme.onTint : Look.disabledLabel)
             }
             .buttonStyle(.borderedProminent)
             // Brass with an Ink label in both appearances: the accent's text shades are too dark or too light to fill
             // a button.
             .tint(Theme.tintFill)
             .controlSize(.large)
+            #if os(macOS)
+            .keyboardShortcut(.defaultAction)
+            #endif
             .disabled(!canSignIn)
             .accessibilityIdentifier(ID.button)
         }
         .padding(24)
+        #if os(macOS)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
         .background(Theme.background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ID.view)
+    }
+
+    private enum Look {
+        #if os(macOS)
+        static let fillsTheScreen = false
+        static let markHeight: CGFloat = 120
+        static let progressSize = ControlSize.small
+        static let buttonWidth: CGFloat? = 200
+        static let detailFont = Font.body
+        /// Ink can't be read on a disabled button's dark grey.
+        static let disabledLabel = Theme.textSecondary
+        #else
+        static let fillsTheScreen = true
+        static let markHeight: CGFloat = 88
+        static let progressSize = ControlSize.large
+        static let buttonWidth: CGFloat? = nil
+        static let detailFont = Font.footnote
+        static let disabledLabel = Theme.onTint
+        #endif
     }
 
     private var canSignIn: Bool {
@@ -69,7 +96,7 @@ public struct SignInView: View {
                 Text("Sign-in isn't configured in this build.")
                     .font(.headline)
                 Text("\(problem.detail) Set it in ios/Config/Pillar.local.xcconfig.")
-                    .font(.footnote)
+                    .font(Look.detailFont)
                     .foregroundStyle(Theme.textSecondary)
             }
             .multilineTextAlignment(.center)

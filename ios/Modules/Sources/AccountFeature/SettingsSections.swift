@@ -14,6 +14,17 @@ enum SettingsID {
     static let photosOff = "contact-photos-off"
 }
 
+/// What the sections call the device and its own settings.
+private enum Device {
+    #if os(macOS)
+    static let name = "this Mac"
+    static let settings = "System Settings"
+    #else
+    static let name = "this iPhone"
+    static let settings = "iOS Settings"
+    #endif
+}
+
 /// The sections of Settings about the account: what stands between Pillar and Google, if anything, and whether the mail
 /// service has the sign-in, with Link when it doesn't.
 public struct AccountSections: View {
@@ -51,13 +62,13 @@ public struct AccountSections: View {
 
     static func describe(_ handOff: HandOffState) -> String {
         switch handOff {
-        case .idle: "Signed in on this iPhone."
+        case .idle: "Signed in on \(Device.name)."
         case .sending: "Handing the sign-in to the mail service…"
         case .delivered: "The mail service has the sign-in."
         case .owed: "The mail service couldn't be reached. Pillar keeps trying for a few minutes."
         case .notLinked(let reason):
             "The mail service isn't linked to this sign-in, so it can't watch for new mail. \(reason) "
-                + "Mail on this iPhone still works. Linking shows Google's sign-in again."
+                + "Mail on \(Device.name) still works. Linking shows Google's sign-in again."
         }
     }
 }
@@ -83,7 +94,7 @@ public struct ContactPhotosSection: View {
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Show contact photos")
-                        Text("Off. To turn it on, allow Contacts for Pillar in iOS Settings.")
+                        Text("Off. To turn it on, allow Contacts for Pillar in \(Device.settings).")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -101,7 +112,7 @@ public struct SignOutSection: View {
     let onSignedOut: () -> Void
 
     /// - Parameter onSignedOut: called once the mail is erased.
-    public init(auth: AuthModel, onSignedOut: @escaping () -> Void) {
+    public init(auth: AuthModel, onSignedOut: @escaping () -> Void = {}) {
         self.auth = auth
         self.onSignedOut = onSignedOut
     }

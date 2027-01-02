@@ -26,5 +26,8 @@ struct AccountViewsTests {
         let notLinked = AccountSections.describe(.notLinked("Refused."))
         #expect(notLinked.contains("isn't linked"))
         #expect(notLinked.contains("Refused."))
+        // These tests run on a Mac, and the iPhone's words are the other branch of one constant.
+        #expect(notLinked.contains("Mail on this Mac still works."))
+        #expect(AccountSections.describe(.idle) == "Signed in on this Mac.")
     }
 }

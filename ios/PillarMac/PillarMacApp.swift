@@ -1,4 +1,5 @@
 import MailFeature
+import PillarAuthLive
 import PillarRoot
 import SwiftUI
 
@@ -6,6 +7,8 @@ import SwiftUI
 struct PillarMacApp: App {
     @State private var session: AppSession
     @State private var mail: MailModel
+    // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
+    @State private var network: NetworkMonitor
 
     init() {
         let root = Self.makeRoot(
@@ -13,6 +16,7 @@ struct PillarMacApp: App {
             environment: ProcessInfo.processInfo.environment, platform: .mac())
         _session = State(initialValue: root.session)
         _mail = State(initialValue: root.mail)
+        _network = State(initialValue: Self.makeNetworkMonitor(session: root.session))
     }
 
     var body: some Scene {
@@ -21,6 +25,16 @@ struct PillarMacApp: App {
             MainWindowView(session: session, mail: mail)
         }
         .defaultSize(width: 1100, height: 720)
+        Settings {
+            SettingsView(session: session, mail: mail)
+        }
+    }
+
+    /// Tries Google and the mail service again for the session when the network comes back. It syncs no mail.
+    static func makeNetworkMonitor(
+        session: AppSession, watchPaths: NetworkMonitor.WatchPaths = NetworkMonitor.watchSystemPaths
+    ) -> NetworkMonitor {
+        NetworkMonitor(watchPaths: watchPaths) { await session.auth.resume() }
     }
 
     /// The app's root. A sign-out erases the mail and its files through it, as on the iPhone, and has nothing of the Mac's

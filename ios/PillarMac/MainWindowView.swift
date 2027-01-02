@@ -1,3 +1,4 @@
+import AccountFeature
 import MailFeature
 import PillarRoot
 import PillarUI
@@ -26,7 +27,13 @@ struct MainWindowView: View {
         }
         .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
         .task { await auth.start() }
-        // Companies in the inbox are looked up only while the app is in use (decision 0157).
-        .onChange(of: scenePhase, initial: true) { mail.domainIcons?.isActive = scenePhase == .active }
+        // Google's redirect, when the browser hands it to the app rather than to the sign-in's own browser session.
+        .onOpenURL { auth.handle($0) }
+        .onChange(of: scenePhase, initial: true) {
+            // Companies in the inbox are looked up only while the app is in use (decision 0157).
+            mail.domainIcons?.isActive = scenePhase == .active
+            // A session that couldn't be read or refreshed, and a code the mail service hasn't taken, as Settings says.
+            if scenePhase == .active { Task { await auth.resume() } }
+        }
     }
 }

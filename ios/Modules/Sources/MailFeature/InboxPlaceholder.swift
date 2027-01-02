@@ -38,13 +38,25 @@ public struct InboxPlaceholder: View {
             } description: {
                 Text(message)
             } actions: {
-                if mail.offersGmailAccess, let onGrantAccess {
-                    GrantAccessButton(action: onGrantAccess).buttonStyle(.borderedProminent)
-                }
-                Button("Try Again") { Task { await mail.refresh() } }
-                    .accessibilityIdentifier(InboxStateID.retry)
+                #if os(macOS)
+                // A Mac puts them side by side, which is wider than the inbox's column.
+                VStack { actions }
+                #else
+                actions
+                #endif
             }
+            #if os(macOS)
+            .padding(.horizontal, 12)
+            #endif
         }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if mail.offersGmailAccess, let onGrantAccess {
+            GrantAccessButton(action: onGrantAccess).buttonStyle(.borderedProminent)
+        }
+        Button("Try Again") { Task { await mail.refresh() } }
+            .accessibilityIdentifier(InboxStateID.retry)
     }
 }
 
