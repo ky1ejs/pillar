@@ -856,6 +856,37 @@ struct ArchiveOutboxTests {
         #expect(try store.inboxStates(threadIDs: ["t1"]) == ["t1": true])
     }
 
+    /// Several conversations marked read, then unread: one action each, of only the messages it changes. Nothing was sent yet,
+    /// so the second takes back what the first queued for those messages.
+    @Test func bulkReadStateIsOneActionAndTakesBackTheOther() throws {
+        let store = try MailStore.inMemory()
+        let unread: Set<String> = [Label.inboxID, Label.unreadID]
+        let trashed: Set<String> = [Label.trashID, Label.unreadID]
+        try store.apply(SyncBatch(messages: [
+            Fixtures.message("a1", thread: "a", minutes: 0, labels: [Label.inboxID]),
+            Fixtures.message("a2", thread: "a", minutes: 1, labels: unread),
+            Fixtures.message("a3", thread: "a", minutes: 2, labels: trashed),
+            Fixtures.message("b1", thread: "b", minutes: 3, labels: unread),
+            Fixtures.message("c1", thread: "c", minutes: 4, labels: [Label.inboxID]),
+            Fixtures.message("d1", thread: "d", minutes: 5, labels: unread),
+        ]))
+        func queued() throws -> [[String]] { try store.pendingArchives(accountID: "fixture").map(\.messageIDs) }
+        func unreadThreads() throws -> Set<String> { Set(try store.threadRows(ids: ["a", "b", "c", "d"]).filter(\.isUnread).map(\.id)) }
+
+        #expect(try store.queueBulkEdit(threadIDs: ["a", "b", "c"], accountID: "fixture", edit: .markRead).count == 2)
+        #expect(try queued() == [["a2"], ["b1"]])
+        let edits = try store.pendingArchives(accountID: "fixture")
+        #expect(edits.allSatisfy { $0.labelID == Label.unreadID && !$0.addsLabel && $0.bulkActionID != nil })
+        #expect(Set(edits.map(\.bulkActionID)).count == 1)
+        #expect(try unreadThreads() == ["d"])
+
+        #expect(try store.queueBulkEdit(threadIDs: ["a", "b", "c"], accountID: "fixture", edit: .markUnread).count == 2)
+        #expect(try queued() == [["a1"], ["c1"]])
+        #expect(try store.pendingArchives(accountID: "fixture").allSatisfy { $0.labelID == Label.unreadID && $0.addsLabel })
+        #expect(try unreadThreads() == ["a", "b", "c", "d"])
+        #expect(try store.inboxThreadIDs() == ["a", "b", "c", "d"])
+    }
+
     @Test func unavailableStoreRejectsTrashAndLabelEdits() throws {
         let store = try MailStore.inMemory(isUnavailableFallback: true)
         try store.apply(SyncBatch(messages: [Fixtures.message("m1", thread: "t1", minutes: 0)]))

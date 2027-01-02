@@ -13,8 +13,6 @@ import UIKit.UIGestureRecognizerSubclass
 struct InboxView: View {
     let mail: MailModel
     var accountID: String?
-    @State private var parkedArchives = 0
-    @State private var archiveRetryError = false
     /// What a pull to refresh runs, when not a plain sync.
     var onRefresh: (() async -> Void)?
     /// Asks Google again for access to Gmail, then syncs. The inbox offers it when the last sync failed for want
@@ -343,41 +341,7 @@ struct InboxView: View {
             Button("OK", role: .cancel) {}
         }
         .overlay { if pressedRow == nil, departures.isEmpty { InboxPlaceholder(mail: mail, onGrantAccess: onGrantAccess) } }
-        .safeAreaInset(edge: .bottom) {
-            if let accountID, parkedArchives > 0 {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Some mailbox edits couldn’t be synced", systemImage: "exclamationmark.triangle")
-                    if archiveRetryError {
-                        Text("Couldn’t update the mailbox edit queue.")
-                    }
-                    Button("Retry Mailbox Edits") {
-                        do {
-                            try mail.store.retryParkedArchives(accountID: accountID)
-                            archiveRetryError = false
-                            Task { await (onRefresh ?? mail.refresh)() }
-                        } catch {
-                            archiveRetryError = true
-                        }
-                    }
-                }
-                .font(.footnote)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .background(.regularMaterial)
-            }
-        }
-        .task(id: accountID) {
-            parkedArchives = 0
-            archiveRetryError = false
-            guard let accountID else { return }
-            do {
-                for try await count in MailStore.parkedArchiveCount(accountID: accountID).values(in: mail.store.reader) {
-                    parkedArchives = count
-                }
-            } catch {
-                // A later inbox appearance restarts the observation.
-            }
-        }
+        .parkedEditsNote(mail: mail, accountID: accountID) { await (onRefresh ?? mail.refresh)() }
         .refreshable { await (onRefresh ?? mail.refresh)() }
     }
 
@@ -544,20 +508,14 @@ struct InboxView: View {
     }
 
     private func apply(_ edit: BulkMailboxEdit) {
-        guard isSelecting, let accountID, accountID == triage?.auth.mailAccountID,
-              !selectedIDs.isEmpty, !isApplyingEdit else { return }
+        guard isSelecting, let triage, !selectedIDs.isEmpty, !isApplyingEdit else { return }
         let ids = selectedIDs
         isApplyingEdit = true
         Task {
             defer { isApplyingEdit = false }
             do {
-                try await mail.syncer.bulkEdit(threadIDs: ids, accountID: accountID, edit: edit)
+                try await triage.apply(edit, to: ids)
                 endSelection()
-                switch edit {
-                case .archive: await mail.search.refreshInboxResults()
-                case .trash: await mail.search.refreshAfterTrash(threadIDs: ids)
-                case .label: break
-                }
             } catch is CancellationError {
                 endSelection()
             } catch {

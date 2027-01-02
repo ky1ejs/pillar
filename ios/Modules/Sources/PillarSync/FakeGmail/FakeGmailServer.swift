@@ -170,6 +170,12 @@ public final class FakeGmailServer: Sendable {
         current.withLock { $0 }?.attachmentRequests.withLock { $0 } ?? []
     }
 
+    /// The labels of each message whose labels the current server was asked to change and did, by message id.
+    public static var editedLabels: [String: Set<String>] {
+        current.withLock { $0 }?.changedLabels.withLock { $0 } ?? [:]
+    }
+
+    /// How many requests of `messages.batchModify` came, accepted or not.
     public static var archiveAttemptCount: Int {
         current.withLock { $0 }?.archiveAttempts.withLock { $0 } ?? 0
     }

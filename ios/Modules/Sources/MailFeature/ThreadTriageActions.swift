@@ -1,4 +1,5 @@
 import PillarAuth
+import PillarStore
 import SwiftUI
 
 /// What the views do to a conversation, for the account that was signed in when they were made. Each one throws
@@ -39,6 +40,17 @@ public struct ThreadTriageActions: Equatable, Sendable {
     @MainActor public func markRead(_ threadID: String, messageIDs: Set<String>) async throws {
         guard auth.mailAccountID == accountID else { throw CancellationError() }
         try await mail.syncer.markRead(threadID: threadID, accountID: accountID, messageIDs: messageIDs)
+    }
+
+    /// Does `edit` to every one of `threadIDs` as one change in the queue (decision 0086).
+    @MainActor public func apply(_ edit: BulkMailboxEdit, to threadIDs: Set<String>) async throws {
+        guard auth.mailAccountID == accountID else { throw CancellationError() }
+        try await mail.syncer.bulkEdit(threadIDs: threadIDs, accountID: accountID, edit: edit)
+        switch edit {
+        case .archive: await mail.search.refreshInboxResults()
+        case .trash: await mail.search.refreshAfterTrash(threadIDs: threadIDs)
+        case .markRead, .markUnread, .label: break
+        }
     }
 }
 

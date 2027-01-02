@@ -111,6 +111,25 @@ struct SyncEngineTests {
         #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
     }
 
+    /// Several conversations marked read, then unread, are one request each, and a sync keeps what it changed.
+    @Test func bulkReadStateSendsOneBatchEachWay() async throws {
+        let (gmail, store, engine) = setUp()
+        try await engine.sync()
+        // The account's own reply in t1 was never unread.
+        for (edit, ids, unread) in [
+            (BulkMailboxEdit.markRead, ["m1", "m2"], false), (.markUnread, ["m1", "m1b", "m2"], true),
+        ] as [(BulkMailboxEdit, Set<String>, Bool)] {
+            gmail.clearCalls()
+            try await engine.bulkEdit(threadIDs: ["t1", "t2"], accountID: "fixture", edit: edit)
+            await engine.waitForArchiveDelivery()
+            try expectBatch(
+                gmail, ids: ids, adding: unread ? [Label.unreadID] : [], removing: unread ? [] : [Label.unreadID])
+            try await engine.sync()
+            #expect(try store.threadRows(ids: ["t1", "t2"]).map(\.isUnread) == [unread, unread])
+            #expect(try store.pendingArchives(accountID: "fixture").isEmpty)
+        }
+    }
+
     @Test func bulkArchiveDeliversReadyThreadsWithoutWaitingForAParkedPredecessor() async throws {
         let (gmail, store, engine) = setUp()
         try await engine.sync()

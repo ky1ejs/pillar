@@ -395,6 +395,8 @@ public final class MailStore: Sendable {
             (labelID, add) = (Label.inboxID, false)
         case .trash:
             (labelID, add) = (Label.trashID, true)
+        case .markRead, .markUnread:
+            (labelID, add) = (Label.unreadID, edit == .markUnread)
         case .label(let id, let addsLabel):
             guard !id.isEmpty, id != Label.localSnoozedID, !Label.isSystemID(id) else { return [] }
             (labelID, add) = (id, addsLabel)
