@@ -218,7 +218,7 @@ targets:
       # Google's SDK and the Keychain. Only app targets link it (decision 0126).
       - package: Modules
         product: PillarAuthLive
-      # A mail's web view. Only the app's tests show it so far (PILLAR-273).
+      # A mail's web view.
       - package: Modules
         product: MailWeb
       - package: Modules

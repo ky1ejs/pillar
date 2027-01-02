@@ -464,6 +464,7 @@ make_profile() {
 mac_name="match AppStore dev.kylejs.pillar macos"
 ids='<key>com.apple.application-identifier</key><string>TEAM123456.dev.kylejs.pillar</string><key>com.apple.developer.team-identifier</key><string>TEAM123456</string>'
 sandbox='<key>com.apple.security.app-sandbox</key><true/>'
+files='<key>com.apple.security.files.user-selected.read-write</key><true/>'
 network='<key>com.apple.security.network.client</key><true/>'
 beta='<key>beta-reports-active</key><true/>'
 groups() { echo "<key>keychain-access-groups</key><array><string>$1</string></array>"; }
@@ -621,7 +622,7 @@ mac_reset() {
   rm -f "$FAKE"/{identities,uploaded,hanging,hang-in-*,no-*,package-*,altool-*,icns-small,car-small,signed-in-package,broken-signature,another-session,match-fails-last,export-makes-nothing}
   cp "$ROOT/ios/PillarMac/PillarMac.entitlements" "$committed"
   make_profile "$FAKE/profile" "$mac_name" "$ids$(groups 'TEAM123456.*')"
-  plist "$ids$sandbox$network$keychain" >"$FAKE/signed"
+  plist "$ids$sandbox$files$network$keychain" >"$FAKE/signed"
 }
 
 # After every Mac run, passed, failed or stopped.
@@ -799,9 +800,9 @@ mac_fails "no entitlements" "the archived app is signed with no entitlements"
 mac_reset; touch "$FAKE/no-embedded-profile"
 mac_fails "no profile in the app" "the archived app holds no provisioning profile that can be read"
 # The sandbox is checked for itself, so a committed file that loses it doesn't pass by being equal.
-mac_reset; plist "$ids$network" >"$FAKE/signed"; plist "$network" >"$committed"
+mac_reset; plist "$ids$files$network" >"$FAKE/signed"; plist "$files$network" >"$committed"
 mac_fails "no sandbox" "the archived app isn't in the App Sandbox (com.apple.security.app-sandbox)"
-mac_reset; plist "$ids${sandbox/true/false}$network" >"$FAKE/signed"
+mac_reset; plist "$ids${sandbox/true/false}$files$network" >"$FAKE/signed"
 mac_fails "the sandbox off" "the archived app isn't in the App Sandbox (com.apple.security.app-sandbox)"
 
 # expect_entitlement WHAT KEYS LINE: an app signed with KEYS stops the run, which names the one that differs.
@@ -812,32 +813,34 @@ expect_entitlement() {
   nothing_exported "$1"
 }
 mac_reset
-expect_entitlement "an entitlement missing" "$ids$sandbox$keychain" "com.apple.security.network.client: missing from the signature"
+expect_entitlement "an entitlement missing" "$ids$sandbox$files$keychain" "com.apple.security.network.client: missing from the signature"
 mac_reset
-expect_entitlement "an entitlement nobody committed" "$ids$sandbox$network$keychain<key>com.apple.security.get-task-allow</key><true/>" \
+expect_entitlement "no files the user selects" "$ids$sandbox$network$keychain" "com.apple.security.files.user-selected.read-write: missing from the signature"
+mac_reset
+expect_entitlement "an entitlement nobody committed" "$ids$sandbox$files$network$keychain<key>com.apple.security.get-task-allow</key><true/>" \
   "com.apple.security.get-task-allow: signed, but not in the committed file or what the profile adds"
-mac_reset; plist "$sandbox$network" >"$committed"
-expect_entitlement "a capability only the profile allows" "$ids$sandbox$network$(groups 'TEAM123456.*')" \
+mac_reset; plist "$sandbox$files$network" >"$committed"
+expect_entitlement "a capability only the profile allows" "$ids$sandbox$files$network$(groups 'TEAM123456.*')" \
   "keychain-access-groups: signed, but not in the committed file or what the profile adds"
 mac_reset
-expect_entitlement "no application identifier" "${ids#*</string>}$sandbox$network$keychain" \
+expect_entitlement "no application identifier" "${ids#*</string>}$sandbox$files$network$keychain" \
   "com.apple.application-identifier: missing from the signature"
 mac_reset
-expect_entitlement "another application identifier" "${ids/dev.kylejs.pillar/dev.kylejs.other}$sandbox$network$keychain" \
+expect_entitlement "another application identifier" "${ids/dev.kylejs.pillar/dev.kylejs.other}$sandbox$files$network$keychain" \
   "com.apple.application-identifier: signed with another value"
 mac_reset
-expect_entitlement "beta-reports-active without the profile's" "$ids$sandbox$network$keychain$beta" \
+expect_entitlement "beta-reports-active without the profile's" "$ids$sandbox$files$network$keychain$beta" \
   "beta-reports-active: signed, but not in the committed file or what the profile adds"
 
 # The Keychain access group a sign-in is kept in (decision 0195), which Xcode fills the team and the bundle ID into.
 mac_reset
-expect_entitlement "no Keychain group" "$ids$sandbox$network" "keychain-access-groups: missing from the signature"
+expect_entitlement "no Keychain group" "$ids$sandbox$files$network" "keychain-access-groups: missing from the signature"
 mac_reset
-expect_entitlement "another Keychain group" "$ids$sandbox$network$(groups 'TEAM123456.dev.kylejs.other')" \
+expect_entitlement "another Keychain group" "$ids$sandbox$files$network$(groups 'TEAM123456.dev.kylejs.other')" \
   "keychain-access-groups: signed with another value"
 mac_reset
 make_profile "$FAKE/profile" "$mac_name" "$ids$beta$(groups 'TEAM123456.*')"
-plist "$ids$sandbox$network$keychain$beta" >"$FAKE/signed"
+plist "$ids$sandbox$files$network$keychain$beta" >"$FAKE/signed"
 "$script" upload mac >"$tmp/mac.out" 2>&1 || fail "the Mac upload refused a committed Keychain group: $(cat "$tmp/mac.out")"
 pass "an app that isn't signed whole, sandboxed and with the committed entitlements stops the run, naming what differs"
 

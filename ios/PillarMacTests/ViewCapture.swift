@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import WebKit
 
 /// Draws `view` as it shows in a window, in the light or the dark appearance, and attaches it to the test as
 /// `<name>.png`. `scripts/test-mac` also puts it in `ios/build/mac-captures`. The view draws itself into the image, in a
@@ -31,6 +32,41 @@ func capture(
     defer { window.close() }
     try await eventually(isReady)
     try keep(image(of: window), named: name)
+}
+
+/// `capture` of the window in front with mails in it: drawn once `isReady` takes what is laid out, `mails` web views have loaded
+/// and the conversation has had one height for 200 ms, since a lazy stack lays its messages out a turn or so after the one
+/// above. WebKit draws a page in a process of its own, so the page's own snapshot goes over each.
+@MainActor
+func captureWithMails(
+    _ view: some View, named name: String, size: CGSize, appearance: NSAppearance.Name, mails: Int, when isReady: (NSView) -> Bool
+) async throws {
+    let window = makeWindow(view, size: size, appearance: appearance, inFront: true)
+    defer { window.close() }
+    let content = try #require(window.contentView)
+    func heights(in view: NSView) -> [CGFloat] {
+        [(view as? NSScrollView)?.documentView?.frame.height].compactMap(\.self) + view.subviews.flatMap(heights)
+    }
+    var (last, unchangedSince) = ([CGFloat](), ContinuousClock.now)
+    try await eventually {
+        let shown = mailWebViews(in: content), now = heights(in: content)
+        let isLoaded = isReady(content) && shown.count == mails && shown.allSatisfy { !$0.isLoading && $0.bounds.height > 28 }
+        if !isLoaded || now != last { (last, unchangedSince) = (now, .now) }
+        return ContinuousClock.now - unchangedSince > .milliseconds(200)
+    }
+    for mail in mailWebViews(in: content) {
+        let page = NSImageView(image: try await mail.takeSnapshot(configuration: nil))
+        page.frame = mail.bounds
+        mail.addSubview(page)
+    }
+    try keep(image(of: window), named: name)
+}
+
+/// The mails shown in `view`, from the top.
+@MainActor
+func mailWebViews(in view: NSView) -> [WKWebView] {
+    func under(_ view: NSView) -> [WKWebView] { (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(under) }
+    return under(view).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
 }
 
 /// What `capture` does with an image, for a test that draws its own.

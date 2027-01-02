@@ -31,7 +31,7 @@ cp "$ROOT/scripts/test-mac" "$ROOT/scripts/check-ios-warnings" "$ROOT/scripts/ch
 echo '{"pins": []}' >"$repo/ios/Package.resolved"
 echo '// source' >"$source_file"
 # As JSON, since the stand-in plutil prints a file as it is.
-shipped='{"com.apple.security.app-sandbox":true,"com.apple.security.network.client":true,"keychain-access-groups":["$(AppIdentifierPrefix)$(CFBundleIdentifier)"]}'
+shipped='{"com.apple.security.app-sandbox":true,"com.apple.security.files.user-selected.read-write":true,"com.apple.security.network.client":true,"keychain-access-groups":["$(AppIdentifierPrefix)$(CFBundleIdentifier)"]}'
 shipped_file="$repo/ios/PillarMac/PillarMac.entitlements"
 echo "$shipped" >"$shipped_file"
 
@@ -135,7 +135,7 @@ for tool in xcrun killall pkill open; do
 done
 chmod +x "$tmp/app" "$tmp/bin"/* "$repo/scripts/generate-ios-project" "$repo/scripts/test-modules"
 
-signed='{"com.apple.security.app-sandbox":true,"com.apple.security.get-task-allow":true,"com.apple.security.network.client":true}'
+signed='{"com.apple.security.app-sandbox":true,"com.apple.security.files.user-selected.read-write":true,"com.apple.security.get-task-allow":true,"com.apple.security.network.client":true}'
 export PATH="$tmp/bin:$PATH" REPO="$repo" CALLS="$tmp/calls" PIDS="$tmp/pids" TRAPS="$tmp/traps" FAKE_APP="$tmp/app" ENTITLEMENTS="$signed"
 export PILLAR_LAUNCH_WAIT=1 PILLAR_MAC_TESTS_LIMIT=20
 unset CI_COMPILATION_CACHE GITHUB_ACTIONS
@@ -253,13 +253,13 @@ stubborn PILLAR_LAUNCH_WAIT 1 launch-stubborn 0 "launched the Release app"
 pass "a Release app that ignores the first signal is stopped all the same"
 
 for entitlements in '{}' '{"com.apple.security.network.client":true}' "${signed/%\}/,\"com.apple.security.network.server\":true\}}" \
-  "${signed/app-sandbox\":true/app-sandbox\":false}"; do
-  ENTITLEMENTS=$entitlements fails pass 1 "entitlements other than the sandbox and outgoing network"
+  "${signed/app-sandbox\":true/app-sandbox\":false}" "${signed/\"com.apple.security.files.user-selected.read-write\":true,/}"; do
+  ENTITLEMENTS=$entitlements fails pass 1 "entitlements other than the sandbox, files the user selects and outgoing network"
   ! grep -q 'launched the Release app' "$tmp/out" || fail "an app signed with $entitlements was launched"
 done
 pass "an app signed without the sandbox or with another entitlement fails the run"
 # What scripts/testflight signs the app with, which no run here launches.
-for entitlements in "$signed" "${shipped/\$(CFBundleIdentifier)/dev.kylejs.other}" \
+for entitlements in "$signed" "${shipped/\"com.apple.security.files.user-selected.read-write\":true,/}" "${shipped/\$(CFBundleIdentifier)/dev.kylejs.other}" \
   "${shipped/%\}/,\"com.apple.security.network.server\":true\}}" "${shipped/app-sandbox\":true/app-sandbox\":false}"; do
   echo "$entitlements" >"$shipped_file"
   fails pass 1 "PillarMac.entitlements, which the shipped app is signed with, isn't what this app has"

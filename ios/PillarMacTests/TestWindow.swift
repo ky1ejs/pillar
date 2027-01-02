@@ -17,7 +17,7 @@ func eventually(
 /// A view in a window of its own that isn't on screen.
 @MainActor
 final class TestWindow {
-    private let window: NSWindow
+    let window: NSWindow
 
     init(_ view: some View) {
         window = NSWindow(

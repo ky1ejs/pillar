@@ -277,18 +277,19 @@ for binary in "${binaries[@]}"; do
 done
 [ "$missing" = 0 ] || die "the app would crash at launch: embed what it loads in ios/project.yml (embed: true on PillarMac's dependency)."
 
-# 2. The signature carries the entitlements decision 0125 names and no other. Xcode adds get-task-allow, which lets a
+# 2. The signature carries the entitlements decisions 0125 and 0199 name and no other. Xcode adds get-task-allow, which lets a
 # debugger attach, to any build it signs outside an archive. The app that ships has an entitlements file of its own, with the
 # same ones and the Keychain access group: nothing here launches it, so one added to a single file would go unseen.
 list_entitlements() { plutil -convert json -o - "$1" | jq -r 'to_entries[] | select(.key != "com.apple.security.get-task-allow") | "\(.key)=\(.value)"' | sort; }
 entitlements=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | list_entitlements -) || die "the app's entitlements can't be read."
 [ "$entitlements" = "com.apple.security.app-sandbox=true
-com.apple.security.network.client=true" ] || die "the app is signed with entitlements other than the sandbox and outgoing network (decision 0125): ${entitlements:-none}"
+com.apple.security.files.user-selected.read-write=true
+com.apple.security.network.client=true" ] || die "the app is signed with entitlements other than the sandbox, files the user selects and outgoing network (decisions 0125, 0199): ${entitlements:-none}"
 shipped=$(list_entitlements "$IOS/PillarMac/PillarMac.entitlements") || die "ios/PillarMac/PillarMac.entitlements can't be read."
 [ "$shipped" = "$entitlements
 "'keychain-access-groups=["$(AppIdentifierPrefix)$(CFBundleIdentifier)"]' ] \
   || die "ios/PillarMac/PillarMac.entitlements, which the shipped app is signed with, isn't what this app has and its Keychain access group (decision 0195): $shipped"
-log "ok: the app embeds every framework it loads, and is signed with the sandbox and outgoing network only"
+log "ok: the app embeds every framework it loads, and is signed with the sandbox, files the user selects and outgoing network only"
 
 # 3. The icon, which App Store Connect checks only at the upload (ITMS-90236, decision 0160). scripts/testflight runs the
 # same check on the archived app.

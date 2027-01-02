@@ -1,4 +1,5 @@
 import MailFeature
+import MailWeb
 import PillarAuthLive
 import PillarRoot
 import SwiftUI
@@ -9,6 +10,7 @@ struct PillarMacApp: App {
     @Environment(\.openWindow) private var openWindow
     @State private var session: AppSession
     @State private var mail: MailModel
+    @State private var keptMailPages: KeptMailPages
     // periphery:ignore - nothing reads it: the app holds the monitor so it keeps watching for the network's return.
     @State private var network: NetworkMonitor
 
@@ -18,6 +20,7 @@ struct PillarMacApp: App {
             environment: ProcessInfo.processInfo.environment, platform: .mac())
         _session = State(initialValue: root.session)
         _mail = State(initialValue: root.mail)
+        _keptMailPages = State(initialValue: Self.makeKeptPages(for: root.mail))
         _network = State(initialValue: Self.makeNetworkMonitor(session: root.session))
     }
 
@@ -25,6 +28,7 @@ struct PillarMacApp: App {
         // Never a second copy. Closing it quits the app, unless Settings is open: the Dock icon and Window menu then reopen it.
         Window("Pillar", id: "main") {
             MainWindowView(session: session, mail: mail)
+                .environment(\.keptMailPages, keptMailPages)
                 .onAppear { delegate.openMainWindow = { openWindow(id: "main") } }
         }
         .defaultSize(width: 1100, height: 720)
@@ -41,9 +45,12 @@ struct PillarMacApp: App {
         NetworkMonitor(watchPaths: watchPaths) { await session.auth.resume() }
     }
 
+    /// The pages of the mails read last (decision 0162), which a sign-out drops. Once for a mail.
+    static func makeKeptPages(for mail: MailModel) -> KeptMailPages { KeptMailPages(installHook: mail.setKeptPagesHook) }
+
     /// The app's root. A sign-out erases the mail and its files through it, as on the iPhone, and has nothing of the Mac's
-    /// own to end first: there is no push registration, compose or kept mail page. Whatever adds one ends it here, or sets
-    /// its hook on the mail (`MailModel.setComposeHooks`, `setKeptPagesHook`).
+    /// own to end first: there is no push registration or compose. Whatever adds one ends it here, or sets its hook on the
+    /// mail (`MailModel.setComposeHooks`), as `makeKeptPages` does.
     static func makeRoot(
         arguments: [String], info: [String: Any], environment: [String: String], platform: AppPlatform
     ) -> AppRoot {
