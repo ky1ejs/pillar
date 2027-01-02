@@ -2,7 +2,8 @@
 import Foundation
 import PillarStore
 
-/// Debug builds only, for tests. FR-27: a message with an HTML body that shows part 2, a PNG, by `cid:`, and has a PDF attachment.
+/// Debug builds only, for tests. FR-27: a message with an HTML body that shows part 2, a PNG, by `cid:`, and has a PDF
+/// attachment.
 public enum InlineFixture {
     public static let messageID = "m-inline"
     public static let contentID = "logo.1@mail.example.com"
@@ -16,8 +17,8 @@ public enum InlineFixture {
     ]
 }
 
-/// Debug builds only, for tests: an attachment cache that counts the fetches it makes. A part it holds "on disk" is served with no fetch; any
-/// other part is fetched from `remote`, the way Gmail would serve it, as the network allows: at once, failing as
+/// Debug builds only, for tests: an attachment cache that counts the fetches it makes. A part it holds "on disk" is
+/// served with no fetch; any other part is fetched from `remote`, the way Gmail would serve it, as the network allows: at once, failing as
 /// with no connection, or once the test releases it.
 public actor CountingCache: AttachmentCaching {
     public enum Network: Sendable { case online, offline, held }

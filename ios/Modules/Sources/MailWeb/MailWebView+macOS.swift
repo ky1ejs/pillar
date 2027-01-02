@@ -56,12 +56,12 @@ enum MailWebPlatform {
     static func setAccessibilityID(_ id: String, of webView: WKWebView) { webView.setAccessibilityIdentifier(id) }
 
     /// None: a Mac's web view has no pinch zoom unless it is turned on.
-    static func readerZoom(of webView: WKWebView) -> CGFloat? { nil }
+    static func readerZoom(of _: WKWebView) -> CGFloat? { nil }
 
-    static func undoReaderZoom(of webView: WKWebView, to scale: CGFloat) {}
+    static func undoReaderZoom(of _: WKWebView, to _: CGFloat) {}
 
     /// Never: the Mac has no thread that slides away.
-    static func isClosing(_ view: WKWebView) -> Bool { false }
+    static func isClosing(_: WKWebView) -> Bool { false }
 }
 
 /// A web view as tall as its mail, in the app's scroll view, which does the scrolling. WebKit would take every wheel event

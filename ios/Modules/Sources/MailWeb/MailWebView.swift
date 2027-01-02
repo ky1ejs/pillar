@@ -30,6 +30,7 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     weak var owner: AnyObject?
     /// Set while the page is kept with no view showing it (`KeptMailPages`): called if its content process ends.
     private var onKeptPageLost: (() -> Void)?
+    // periphery:ignore - nothing reads it: the page holds it so that it keeps watching.
     private var layoutObservation: AnyObject?
     private var loading: [CheckedContinuation<Void, Never>] = []
     /// The mail as last loaded, to load again after the content process ends.
@@ -66,10 +67,10 @@ final class MailWebPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
     private var measurementsUnderWay = 0
     #endif
 
-    /// `open`: opens a tapped web link, in the browser. `images`: where the mail's `cid:` images come from, or nil to show none. `trackers`: the hosts whose images
-    /// never load, or nil for the list the app ships (`TrackerHosts.txt`). `fetcher`: how approved remote images
-    /// are fetched, or nil for the app's own (`RemoteImageFetcher`). `fetchSlots`: the places fetches wait for, or
-    /// nil for the app's one set, which every page shares.
+    /// `open`: opens a tapped web link, in the browser. `images`: where the mail's `cid:` images come from, or nil to show
+    /// none. `trackers`: the hosts whose images never load, or nil for the list the app ships (`TrackerHosts.txt`).
+    /// `fetcher`: how approved remote images are fetched, or nil for the app's own (`RemoteImageFetcher`). `fetchSlots`: the
+    /// places fetches wait for, or nil for the app's one set, which every page shares.
     init(open: @escaping @MainActor (URL) -> Void, images: MailImages? = nil,
          trackers: TrackerHosts? = nil, fetcher: (any RemoteImageFetching)? = nil,
          fetchSlots: RemoteImageFetchSlots? = nil, remoteImageCache: RemoteImageCache? = nil,

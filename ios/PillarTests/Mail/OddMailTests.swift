@@ -7,8 +7,8 @@ import Testing
 
 /// FR-27: every mail in the odd-mail set (`OddMail`, PILLAR-126) decodes to something the thread shows. Each goes through
 /// the whole path: the fake Gmail's `odd-mail` mode serves its `messages.get` JSON, a real sync stores it, and the
-/// thread's model reads it back. `OddMailPageTests`, in `MailWeb`'s tests, renders them in the web view. In `MailModelTests`, which runs alone, since these switch the fake's one mode for
-/// the whole process.
+/// thread's model reads it back. `OddMailPageTests`, in `MailWeb`'s tests, renders them in the web view. In
+/// `MailModelTests`, which runs alone, since these switch the fake's one mode for the whole process.
 extension MailModelTests {
     /// A store synced from the odd-mail set.
     private func oddMailStore() async throws -> MailStore {
