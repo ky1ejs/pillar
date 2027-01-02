@@ -36,44 +36,6 @@ struct MailModelTests {
         #expect(InboxSwipe.canFinishDeparture(isInStore: restored, isVisible: true))
     }
 
-    /// FR-27 with the fake Gmail offline: the newsletter's inline logo isn't on disk and can't be fetched, so it
-    /// stays empty while the rest of the mail renders. The next time the message opens with a connection, the
-    /// cache fetches it and it shows.
-    @Test func anInlineImageShowsTheNextTimeItsMessageOpensOnline() async throws {
-        let client = GmailClient(
-            tokens: FixedToken(), baseURL: FakeGmailServer.baseURL, session: FakeGmailServer.start(.fixture))
-        defer { FakeGmailServer.serve(.offline) }
-        let store = try MailStore.inMemory()
-        try await SyncEngine(client: client, store: store).sync()
-        let folder = FileManager.default.temporaryDirectory.appending(path: "InlineImage-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let cache = try AttachmentCaches.live(store: store, client: client, folder: folder)
-        let thread = openThread("t-news", in: store, attachments: cache)
-        let item = try #require(thread.messages.first)
-        guard case .html(let html) = MessageContent(item).body else {
-            Issue.record("The newsletter has no HTML body")
-            return
-        }
-        let host = try ImageHost()
-        defer { host.close() }
-        func open() async throws -> MailWebPage {
-            let page = MailWebPage(
-                open: { _ in }, images: MailImages(messageID: item.id, parts: item.bodyParts, cache: cache))
-            host.show(page.webView)
-            try await page.load(html)
-            return page
-        }
-
-        FakeGmailServer.serve(.offline)
-        let offline = try await open()
-        #expect(try await offline.run("document.getElementById('scripted').textContent") == "Scripts in mail never run.")
-        #expect(try await offline.logoSize() == "0x0")
-
-        FakeGmailServer.serve(.fixture)
-        let online = try await open()
-        #expect(try await online.logoSize() == "160x48")
-    }
-
     @Test func theInboxRendersFromTheStoreAtOnceWithNoSync() throws {
         let syncer = ScriptedSyncer()
         let mail = MailModel(store: try Cached.store(), syncer: syncer)

@@ -1,6 +1,7 @@
 import Bugger
 import ComposeFeature
 import MailFeature
+import MailWeb
 import PillarAuth
 import PillarAuthLive
 import PillarRoot
@@ -172,7 +173,7 @@ extension PillarApp {
             push = registration
             return { registration?.signedOut() }
         }
-        return (root, push, KeptMailPages(mail: root.mail))
+        return (root, push, KeptMailPages(installHook: root.mail.setKeptPagesHook))
     }
 
     /// Retry Gmail and the service hand-off when the network comes back.

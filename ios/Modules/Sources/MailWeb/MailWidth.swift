@@ -7,14 +7,14 @@ import Foundation
 /// Zooming out widens the layout viewport, which turns on a mail's rules for wide screens. So a mail that says it is
 /// made for the device's width first has its too-wide boxes capped (`capScript`, decision 0121), and is zoomed only
 /// if it still doesn't fit.
-public enum MailWidth {
+enum MailWidth {
     /// The furthest a mail is zoomed out: a quarter of its size. A mail wider than four screens is cut off at the
     /// right rather than shown too small to read.
     static let minimumZoom: CGFloat = 0.25
 
     /// The app's script, run in its own world: the page's content width and its layout viewport's width, in CSS
     /// pixels, and how many boxes `capScript` has capped, as `[content, viewport, capped]`.
-    public static let script = """
+    static let script = """
         (() => {
           const root = Reflect.get(Document.prototype, 'documentElement', document);
           if (!root) { return [0, 0, 0]; }
@@ -37,7 +37,7 @@ public enum MailWidth {
     /// Tables, images and positioned boxes are never capped. A parent comes before its children, so a box that was
     /// only as wide as its parent has already shrunk with it. Each cap makes WebKit lay the page out again, so there
     /// are at most 100.
-    public static let capScript = """
+    static let capScript = """
         (() => {
           if (window[Symbol.for('\(MailHTML.deviceWidthNote)')] !== true) { return; }
           const root = Reflect.get(Document.prototype, 'documentElement', document);
@@ -101,7 +101,7 @@ public enum MailWidth {
 
     /// The zoom that fits content `content` CSS pixels wide into a viewport `viewport` CSS pixels wide, laid out at
     /// `zoom`: `zoom` itself when it fits already, or a smaller one that fits it, but never below `minimumZoom`.
-    public static func zoom(content: Double, viewport: Double, at zoom: CGFloat) -> CGFloat {
+    static func zoom(content: Double, viewport: Double, at zoom: CGFloat) -> CGFloat {
         guard content.isFinite, viewport.isFinite, viewport > 0, content > viewport + 0.5 else { return zoom }
         return max(minimumZoom, zoom * CGFloat(viewport / content))
     }
@@ -109,7 +109,7 @@ public enum MailWidth {
     /// Whether a layout viewport `viewport` CSS pixels wide, at `zoom`, is the view's `width` in points. While the
     /// view is resized, WebKit can lay the content out at the new width before the viewport catches up, and a zoom
     /// worked out from that read would shrink a mail that fits.
-    public static func viewportMatches(_ viewport: Double, at zoom: CGFloat, width: CGFloat) -> Bool {
+    static func viewportMatches(_ viewport: Double, at zoom: CGFloat, width: CGFloat) -> Bool {
         viewport.isFinite && abs(CGFloat(viewport) * zoom - width) < 1
     }
 }

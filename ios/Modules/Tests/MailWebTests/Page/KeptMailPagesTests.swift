@@ -1,12 +1,8 @@
-import MailFeature
-import MailWeb
-import PillarStore
 import PillarSync
 import SwiftUI
 import Testing
-import UIKit
 import WebKit
-@testable import Pillar
+@testable import MailWeb
 
 /// The pages of the mails read last, kept so that opening one again shows its images at once (decision
 /// 0162). Fixture markup only, with images served inside this process.
@@ -18,7 +14,7 @@ struct KeptMailPagesTests {
         """
 
     private func key(_ id: String, html: String = html) -> KeptMailPages.Key {
-        KeptMailPages.Key(messageID: id, html: html, parts: [])
+        KeptMailPages.Key(messageID: id, html: html, parts: [], textSize: .large)
     }
 
     private func loadedPage(_ html: String = html, fetcher: OneImage = OneImage()) async throws -> MailWebPage {
@@ -36,13 +32,13 @@ struct KeptMailPagesTests {
     }
 
     @Test func aKeptPageComesBackOnceAsItWas() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let page = try await loadedPage()
         close(page, key("a"), in: kept)
         #expect(kept.take(key("b")) == nil)
         #expect(kept.take(key("a", html: "<p>Changed</p>")) == nil)
         // A mail's font can follow the system text size, which its height was measured at.
-        let larger = KeptMailPages.Key(messageID: "a", html: Self.html, parts: [], textSize: .accessibilityLarge)
+        let larger = KeptMailPages.Key(messageID: "a", html: Self.html, parts: [], textSize: .accessibility2)
         #expect(kept.take(larger) == nil)
         let back = try #require(kept.take(key("a")))
         #expect(back === page)
@@ -52,7 +48,7 @@ struct KeptMailPagesTests {
     }
 
     @Test func onlyTheNewestPagesAreKept() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         for id in 0...KeptMailPages.limit {
             close(try await loadedPage("<p>Hello</p>"), key("\(id)"), in: kept)
         }
@@ -61,7 +57,7 @@ struct KeptMailPagesTests {
 
     /// A mail opened offline asks for its image again the next time.
     @Test func aPageMissingAnImageIsNotKept() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let page = try await loadedPage(fetcher: OneImage(offline: true))
         #expect(!page.isComplete)
         close(page, key("a"), in: kept)
@@ -80,7 +76,7 @@ struct KeptMailPagesTests {
 
     /// Only the view that has the page now can hand it back.
     @Test func aPageAnotherViewTookIsNotKeptByTheFirst() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let page = try await loadedPage()
         let first = NSObject(), second = NSObject()
         kept.show(page, for: key("a"), owner: first)
@@ -93,6 +89,7 @@ struct KeptMailPagesTests {
         #expect(kept.messageIDs == ["a"])
     }
 
+    #if os(iOS)
     /// The closing thread's view can go after its page is taken and before the new view shows it. The page isn't kept
     /// then, so it still loads again if its content process ends.
     @Test func aPageTakenFromAClosingThreadIsNotKeptWhenItsOldViewGoes() async throws {
@@ -105,7 +102,7 @@ struct KeptMailPagesTests {
         let navigation = UINavigationController(rootViewController: UIViewController())
         window.rootViewController = navigation
         window.isHidden = false
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let page = try await loadedPage()
         let thread = UIViewController()
         thread.view.addSubview(page.webView)
@@ -125,19 +122,22 @@ struct KeptMailPagesTests {
         page.webViewWebContentProcessDidTerminate(page.webView)
         #expect(reloads == [true])
     }
+    #endif
 
-    /// Sign-out as the app runs it, through the hook that making the pages for a mail model installs.
+    /// The hook that making the pages installs, as the mail model calls it when it erases the mail. `IPhoneRootTests`, in
+    /// the app's tests, shows a sign-out in the app reach it.
     @Test func erasingTheMailDropsThePages() async throws {
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer())
-        let kept = KeptMailPages(mail: mail)
+        var erase: (@MainActor () -> Void)?
+        let kept = KeptMailPages { erase = $0 }
         close(try await loadedPage(), key("a"), in: kept)
         #expect(kept.messageIDs == ["a"])
-        try await mail.eraseAll()
+        let drop = try #require(erase)
+        drop()
         #expect(kept.messageIDs.isEmpty)
     }
 
     @Test func signOutDropsThePagesAndTheOneStillShown() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let shownSince = kept.generation
         close(try await loadedPage(), key("a"), in: kept, since: shownSince)
         kept.removeAll()
@@ -146,17 +146,19 @@ struct KeptMailPagesTests {
         #expect(kept.messageIDs.isEmpty)
     }
 
+    #if os(iOS)
     @Test func aMemoryWarningDropsThePages() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         close(try await loadedPage(), key("a"), in: kept)
         #expect(kept.messageIDs == ["a"])
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         #expect(await waitUntil { kept.messageIDs.isEmpty })
     }
+    #endif
 
     /// iOS ends the content process of a page nobody sees: it is dropped, not loaded again.
     @Test func aKeptPageWhoseProcessEndsIsDropped() async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let page = try await loadedPage()
         var reloads = 0
         page.onContentProcessEnd = { _ in reloads += 1 }
@@ -166,11 +168,12 @@ struct KeptMailPagesTests {
         #expect(reloads == 0)
     }
 
+    #if os(iOS)
     /// The thread pushed, popped and pushed again, as in the inbox. The mail has its height and its image
     /// at once, whether the first thread is long gone (nil) or was popped so many milliseconds ago and still closing.
     @Test(arguments: [nil, 150, 300, 450] as [Int?])
     func openingAMailAgainShowsItsImageAtOnce(after milliseconds: Int?) async throws {
-        let kept = KeptMailPages()
+        let kept = KeptMailPages { _ in }
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
@@ -181,7 +184,7 @@ struct KeptMailPagesTests {
         }
         // On disk already, so nothing here reaches a network.
         let cache = RemoteImageCache(folder: folder)
-        let image = OneImage.red
+        let image = try OneImage.red()
         try await cache.store(image, mimeType: "image/png", at: URL(string: "https://www.example.com/logo.png")!,
                               generation: cache.generation)
         let navigation = Navigation()
@@ -242,7 +245,7 @@ struct KeptMailPagesTests {
                 Text("Inbox").navigationDestination(for: Int.self) { id in
                     ScrollView {
                         LazyVStack {
-                            MailWebView(html: html, accessibilityID: "m-\(id)", remoteImageCache: cache) { EmptyView() }
+                            MailWebView(html: html, accessibilityID: "m-\(id)", remoteImageCache: cache, open: { _ in }) { EmptyView() }
                         }
                     }
                 }
@@ -288,18 +291,14 @@ struct KeptMailPagesTests {
         context.draw(image, in: CGRect(x: -100, y: -(image.height - 150), width: image.width, height: image.height))
         return pixel[0] > 200 && pixel[1] < 80 && pixel[2] < 80
     }
+    #endif
 }
 
 /// Serves one 300 by 200 red PNG for every image, or fails as with no connection.
 private final class OneImage: RemoteImageFetching {
-    static let red: Data = {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 300, height: 200), format: format).pngData { context in
-            UIColor.red.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
-        }
-    }()
+    static func red() throws -> Data {
+        try solidPNG(width: 300, height: 200, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    }
     private let offline: Bool
 
     init(offline: Bool = false) { self.offline = offline }
@@ -308,7 +307,7 @@ private final class OneImage: RemoteImageFetching {
                receive: @MainActor @Sendable (RemoteImagePart) throws -> Void) async throws
         -> (data: Data, mimeType: String) {
         if offline { throw URLError(.notConnectedToInternet) }
-        let bytes = Self.red
+        let bytes = try Self.red()
         try await receive(.response(mimeType: "image/png", expectedLength: bytes.count))
         try await receive(.data(bytes))
         return (bytes, "image/png")

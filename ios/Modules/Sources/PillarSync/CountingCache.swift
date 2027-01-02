@@ -1,14 +1,15 @@
+#if DEBUG
 import Foundation
 import PillarStore
-import PillarSync
 
-/// FR-27: a message with an HTML body that shows part 2, a PNG, by `cid:`, and has a PDF attachment.
-enum InlineFixture {
-    static let messageID = "m-inline"
-    static let contentID = "logo.1@mail.example.com"
-    static let html = "<p id='t'>Hello</p><img id='logo' src='cid:\(contentID)' alt=''><p>After the logo.</p>"
+/// Debug builds only, for tests. FR-27: a message with an HTML body that shows part 2, a PNG, by `cid:`, and has a PDF
+/// attachment.
+public enum InlineFixture {
+    public static let messageID = "m-inline"
+    public static let contentID = "logo.1@mail.example.com"
+    public static let html = "<p id='t'>Hello</p><img id='logo' src='cid:\(contentID)' alt=''><p>After the logo.</p>"
 
-    static let parts = [
+    public static let parts = [
         MessagePart(partID: "1", mimeType: "text/html", text: html, size: html.utf8.count),
         MessagePart(partID: "2", mimeType: "image/png", filename: "logo.png", attachmentID: "att-2",
                     size: FakeGmailServer.logo.count, contentID: contentID, isInline: true),
@@ -16,11 +17,11 @@ enum InlineFixture {
     ]
 }
 
-/// An attachment cache that counts the fetches it makes. A part it holds "on disk" is served with no fetch; any
-/// other part is fetched from `remote`, the way Gmail would serve it, as the network allows: at once, failing as
+/// Debug builds only, for tests: an attachment cache that counts the fetches it makes. A part it holds "on disk" is
+/// served with no fetch; any other part is fetched from `remote`, the way Gmail would serve it, as the network allows: at once, failing as
 /// with no connection, or once the test releases it.
-actor CountingCache: AttachmentCaching {
-    enum Network { case online, offline, held }
+public actor CountingCache: AttachmentCaching {
+    public enum Network: Sendable { case online, offline, held }
 
     private let folder = FileManager.default.temporaryDirectory
         .appending(path: "CountingCache-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -29,18 +30,18 @@ actor CountingCache: AttachmentCaching {
     private var network: Network
     private var held: [CheckedContinuation<Void, Never>] = []
     /// Fetches made, one for each request of a part that wasn't on disk.
-    private(set) var fetches = 0
+    public private(set) var fetches = 0
 
     /// `onDisk` and `remote`: bytes by part id, all of message `InlineFixture.messageID`.
-    init(onDisk: [String: Data] = [:], remote: [String: Data] = [:], network: Network = .online) {
+    public init(onDisk: [String: Data] = [:], remote: [String: Data] = [:], network: Network = .online) {
         self.onDisk = onDisk
         self.remote = remote
         self.network = network
     }
 
-    var heldFetches: Int { held.count }
+    public var heldFetches: Int { held.count }
 
-    func file(messageID: String, partID: String) async throws -> URL {
+    public func file(messageID: String, partID: String) async throws -> URL {
         guard messageID == InlineFixture.messageID else { throw GmailError.notFound }
         if let data = onDisk[partID] { return try write(data, partID) }
         fetches += 1
@@ -55,7 +56,7 @@ actor CountingCache: AttachmentCaching {
     }
 
     /// Lets every held fetch go on, and later ones at once.
-    func release() {
+    public func release() {
         network = .online
         for continuation in held { continuation.resume() }
         held = []
@@ -68,6 +69,7 @@ actor CountingCache: AttachmentCaching {
         return url
     }
 
-    func removeFilesOfDeletedMessages() async throws {}
-    func removeAllFiles() async throws {}
+    public func removeFilesOfDeletedMessages() async throws {}
+    public func removeAllFiles() async throws {}
 }
+#endif

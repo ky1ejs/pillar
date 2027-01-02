@@ -1,11 +1,9 @@
-import MailFeature
 import PillarStore
 import SwiftUI
-import UIKit
 
 extension EnvironmentValues {
     /// Where a mail's web view comes from when the mail was read a moment ago, and goes when it closes; nil keeps none.
-    @Entry var keptMailPages: KeptMailPages?
+    @Entry public var keptMailPages: KeptMailPages?
 }
 
 /// The web views of the mails read last, kept loaded so that opening one again shows it whole, images and all, at
@@ -16,7 +14,7 @@ extension EnvironmentValues {
 /// before that takes the page from the closing thread. It is kept only if every image it asked for arrived, so opening
 /// a mail again still retries one that didn't. Sign-out and a memory warning drop every page.
 @MainActor
-final class KeptMailPages {
+public final class KeptMailPages {
     /// What a page shows, and the system text size it was measured at, which a mail's font can follow. A mail whose body,
     /// parts or text size changed since matches no kept page.
     struct Key: Equatable {
@@ -27,16 +25,7 @@ final class KeptMailPages {
         // periphery:ignore - read by the synthesised ==
         let parts: [MessagePart]
         // periphery:ignore - read by the synthesised ==
-        let textSize: UIContentSizeCategory
-
-        @MainActor
-        init(messageID: String, html: String, parts: [MessagePart],
-             textSize: UIContentSizeCategory = UIApplication.shared.preferredContentSizeCategory) {
-            self.messageID = messageID
-            self.html = html
-            self.parts = parts
-            self.textSize = textSize
-        }
+        let textSize: DynamicTypeSize
     }
 
     /// Each page has a web content process of its own, so few are kept.
@@ -54,22 +43,15 @@ final class KeptMailPages {
     private(set) var generation = 0
     private var memoryWarnings: Task<Void, Never>?
 
-    /// The app's pages for `mail`, which drops them when it erases its own mail. The app has no other way to make them,
-    /// so they can't be left out of a sign-out.
-    convenience init(mail: MailModel) {
-        self.init(installHook: mail.setKeptPagesHook)
-    }
-
-    #if DEBUG
-    /// For tests: pages no mail model drops.
-    convenience init() { self.init(installHook: { _ in }) }
-    #endif
-
-    private init(installHook: (@escaping @MainActor () -> Void) -> Void) {
-        memoryWarnings = Task { [weak self] in
-            let warnings = NotificationCenter.default.notifications(
-                named: UIApplication.didReceiveMemoryWarningNotification).map { _ in () }
-            for await _ in warnings { self?.pages = [] }
+    /// The app's pages for one account's mail. `installHook` is given what drops them, to call when that mail is erased:
+    /// pass `MailModel.setKeptPagesHook`. There is no other way to make them, so they can't be left out of a sign-out.
+    public init(installHook: @MainActor (@escaping @MainActor () -> Void) -> Void) {
+        if let warning = MailWebPlatform.memoryWarning {
+            memoryWarnings = Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: warning).map({ _ in () }) {
+                    self?.pages = []
+                }
+            }
         }
         installHook { [weak self] in self?.removeAll() }
     }
@@ -77,7 +59,8 @@ final class KeptMailPages {
     deinit { memoryWarnings?.cancel() }
 
     #if DEBUG
-    var messageIDs: [String] { pages.map(\.key.messageID) }
+    /// Public for the apps' tests, which show that a sign-out in the app drops the pages (as decision 0177).
+    public var messageIDs: [String] { pages.map(\.key.messageID) }
     #endif
 
     /// A view shows `page` now. `owner` is the view's coordinator, the only one that can hand the page back.
@@ -91,7 +74,7 @@ final class KeptMailPages {
     func take(_ key: Key) -> MailWebPage? {
         guard let index = pages.firstIndex(where: { $0.key == key }) else {
             let closing = shown.lazy.filter { $0.key == key }.compactMap(\.page.page)
-                .first { $0.isComplete && Self.isClosing($0.webView) }
+                .first { $0.isComplete && MailWebPlatform.isClosing($0.webView) }
             // At once, not when the new view calls `show`: the closing one may go before that, and must not keep it.
             closing?.owner = nil
             shown.removeAll { $0.page.page === closing }
@@ -121,19 +104,5 @@ final class KeptMailPages {
         generation += 1
         pages = []
         shown = []
-    }
-
-    /// Whether `view` is in a screen its navigation controller has popped, and is still sliding away.
-    private static func isClosing(_ view: UIView) -> Bool {
-        var screens: [UIViewController] = []
-        var responder = view.next
-        while let current = responder {
-            if let navigation = current as? UINavigationController {
-                return !screens.contains(where: navigation.viewControllers.contains)
-            }
-            if let screen = current as? UIViewController { screens.append(screen) }
-            responder = current.next
-        }
-        return false
     }
 }

@@ -75,13 +75,13 @@ By seconds saved: `ComposeTests` first, then the other tests of 20 s or more, th
 | 19 | SnoozedTests | `testSnoozedReportRedactsRows` | 11.5 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
 | 20 | ReportTests | `testAReportFromSettingsReachesTheService` | 11.2 | `ios/PillarTests/Reporting/BugReportingTests.swift` |
 | 21 | SearchTests | `testRightSwipeArchivesAndLeftSwipeMovesToTrash` | 10.8 | `ios/PillarTests/Mail/SearchResultsViewTests.swift` (new) |
-| 22 | InboxTests | `testAnHTMLMailRendersInAWebView` | 10.5 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
+| 22 | InboxTests | `testAnHTMLMailRendersInAWebView` | 10.5 | `ios/Modules/Tests/MailWebTests/Page/MailWebViewTests.swift` |
 | 23 | SearchTests | `testSearchFindsInboxMailAndAllMailAddsArchivedMail` | 10.1 | `ios/PillarTests/Mail/SearchResultsViewTests.swift` (new) |
 | 24 | RecipientSuggestionTests | `testSuggestFromContactsAsksAndAddsContacts` | 10.1 | `ios/PillarTests/Compose/ComposeViewTests.swift` (new, renders `ComposeView` with `render(_:)`) |
 | 25 | AvatarTests | `testAllowingContactsInComposeShowsPhotosToo` | 9.4 | `ios/PillarTests/Avatars/ContactPhotosTests.swift` |
 | 26 | SnoozedTests | `testDelayedGmailReplyKeepsLatestLocalScheduleThenCancellation` | 9.4 | `ios/Modules/Tests/PillarSyncTests/SnoozeTests.swift` |
 | 27 | ReplyTests | `testFR24AForwardGoesToANewAddressAsANewThread` | 9.4 | `ios/PillarTests/RootViewTests.swift` |
-| 28 | InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | `ios/PillarTests/Mail/MailWebViewTests.swift` |
+| 28 | InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | `ios/Modules/Tests/MailWebTests/Page/MailWebViewTests.swift` |
 | 29 | SearchTests | `testSnoozeLeavesInboxSearchAndCanBeCancelledFromAllMail` | 9.0 | `ios/Modules/Tests/MailFeatureTests/SearchModelTests.swift` |
 | 30 | ReplyTests | `testFR24AForwardCarriesTheOriginalsAttachmentsByteForByte` | 8.7 | `ios/PillarTests/RootViewTests.swift` |
 | 31 | SnoozedTests | `testSnoozePickerReportShowsPickerWhileThreadIsCovered` | 8.4 | `ios/PillarTests/Reporting/MailScreenshotTests.swift` |
@@ -97,13 +97,13 @@ By seconds saved: `ComposeTests` first, then the other tests of 20 s or more, th
 | 41 | SearchTests | `testAllMailOfflineKeepsStoredResults` | 3.3 | `ios/PillarTests/Mail/SearchResultsViewTests.swift` (new) |
 | 42 | SearchTests | `testSearchFindsCachedMailOffline` | 3.1 | `ios/PillarTests/Mail/SearchResultsViewTests.swift` (new) |
 | 43 | InboxTests | `testBulkTrashRemovesTwoCachedThreadsWhileOffline` | 2.9 | `ios/PillarTests/Mail/MailModelTests.swift` |
-| 44 | InboxTests | `testALinkInAPlainTextMailOpensTheBrowser` | 2.6 | `ios/PillarTests/Mail/MessageTextTests.swift` |
+| 44 | InboxTests | `testALinkInAPlainTextMailOpensTheBrowser` | 2.6 | `ios/Modules/Tests/MailWebTests/Page/MessageTextTests.swift` |
 | 45 | InboxTests | `testParkedArchiveCanBeRetriedFromTheInbox` | 2.0 | `ios/PillarTests/Mail/MailModelTests.swift` |
 | 46 | InboxTests | `testTrashFromThreadDetail` | 2.0 | `ios/PillarTests/Mail/ThreadViewTests.swift` (new) |
 | 47 | InboxTests | `testReturningToTheForegroundSyncs` | 1.9 | `ios/PillarTests/Mail/MailModelTests.swift` |
 | 48 | SignInTests | `testRefusedHandOffCanBeLinkedAgain` | 1.8 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
 | 49 | SignInTests | `testSignInReachesTheSignedInRootView` | 1.7 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
-| 50 | InboxTests | `testALongPlainTextMailHasItsLinks` | 1.3 | `ios/PillarTests/Mail/MessageTextTests.swift` |
+| 50 | InboxTests | `testALongPlainTextMailHasItsLinks` | 1.3 | `ios/Modules/Tests/MailWebTests/Page/MessageTextTests.swift` |
 | 51 | SignInTests | `testNotLinkedSurvivesARelaunchAndCanBeLinked` | 1.3 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
 | 52 | SignInTests | `testUnreachableServiceStillSignsIn` | 1.1 | `ios/PillarTests/Settings/SettingsViewTests.swift` (new) |
 | 53 | SignInTests | `testFailedSignInShowsTheError` | 0.6 | `ios/PillarTests/Auth/SignInViewTests.swift` (new) |
@@ -191,15 +191,15 @@ Seconds is the median; *n = 3* marks a test with three samples. Needs lists whic
 | InboxTests | `testACachedInboxShowsWhileTheRestoreNeverAnswers` | 6.3 | with the restore hung, the cached inbox shows with no sync error, triage is off and swipes change nothing | none | **convert** | In `ios/PillarTests/RootViewTests.swift`. `RootViewTests` aCachedInboxShowsWhileTheLaunchRestoreWaits proves the inbox; triage being off isn't. The swipes only check nothing happens |
 | InboxTests | `testADisabledGmailAPISaysSo` | 0.4 | Gmail API disabled reads as the setup step with its codes and no access button | none | **delete**, deleted in #223 | Proved by `Mail/SyncFailureTests.swift` aDisabledGmailAPIReadsAsTheProjectsSetupStep, which renders `InboxView` in that state |
 | InboxTests | `testAFailedFirstSyncShowsTheErrorAndRetry` | 0.3 | a failed first sync shows the error state and Retry | none | **delete**, deleted in #223 | Proved by `Mail/MailModelTests.swift` aFailedFirstSyncShowsTheError, which renders `InboxView`'s failed state with Retry |
-| InboxTests | `testALinkInAPlainTextMailOpensTheBrowser` | 2.6 | a web address in plain text mail is a link, and a tap opens Safari | none | **convert** | In `ios/PillarTests/Mail/MessageTextTests.swift`, beside testALongPlainTextMailHasItsLinks's: render `PlainMailText` with odd mail 20 and check the link is there. `webAddressesInPlainTextAreLinks` tests `MessageText.linked` alone; no hosted test renders `PlainMailText`'s short branch, which applies it. Close: handing the link to Safari is the system's own `openURL`, not one of the four needs |
-| InboxTests | `testALongPlainTextMailHasItsLinks` | 1.3 | a long plain text mail, linked off the main thread, still gets its links | none | **convert** | In `ios/PillarTests/Mail/MessageTextTests.swift`. Render `PlainMailText` with odd mail 21 and wait for the link |
+| InboxTests | `testALinkInAPlainTextMailOpensTheBrowser` | 2.6 | a web address in plain text mail is a link, and a tap opens Safari | none | **convert** | In `ios/Modules/Tests/MailWebTests/Page/MessageTextTests.swift`, beside testALongPlainTextMailHasItsLinks's: render `PlainMailText` with odd mail 20 and check the link is there. `webAddressesInPlainTextAreLinks` tests `MessageText.linked` alone; no hosted test renders `PlainMailText`'s short branch, which applies it. Close: handing the link to Safari is the system's own `openURL`, not one of the four needs |
+| InboxTests | `testALongPlainTextMailHasItsLinks` | 1.3 | a long plain text mail, linked off the main thread, still gets its links | none | **convert** | In `ios/Modules/Tests/MailWebTests/Page/MessageTextTests.swift`. Render `PlainMailText` with odd mail 21 and wait for the link |
 | InboxTests | `testASecondSwipeCanStayHeldWhileTheFirstRowIsRemoved` | 11.4 | a second finger held on a row while the first row's swipe removes it, then two rapid swipes, each remove the right row | gesture | **keep** |  |
 | InboxTests | `testASyncFailureDuringATapStillOpensTheTouchedThread` | 7.0 | a sync error banner that lands during a held touch waits for finger-up, and the touched thread opens | gesture | **keep** |  |
-| InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | the sync fetches the newsletter's inline logo unopened, and the thread shows it offline | none | **convert** | In `ios/PillarTests/Mail/MailWebViewTests.swift`. The fetch is `PillarSyncTests/InlineImageFetchTests.swift` FR27_syncPutsInboxInlineImagesInTheCacheWithNoMessageOpened; showing it from the cache offline isn't |
+| InboxTests | `testASyncedInlineImageShowsOffline` | 9.2 | the sync fetches the newsletter's inline logo unopened, and the thread shows it offline | none | **convert** | In `ios/Modules/Tests/MailWebTests/Page/MailWebViewTests.swift`. The fetch is `PillarSyncTests/InlineImageFetchTests.swift` FR27_syncPutsInboxInlineImagesInTheCacheWithNoMessageOpened; showing it from the cache offline isn't |
 | InboxTests | `testATapDuringASyncOpensTheTappedThread` | 2.3 | a row tapped while a sync is about to put a thread above it opens the tapped thread | gesture | **keep** | Close: the row's touch-down freezes the list (`RowTouchView`); `RootViewTests` checks only the hit-test |
 | InboxTests | `testAnAttachmentListsAndOpensInQuickLook` | 6.0 | the receipt lists its attachments with name and size, and a tap opens Quick Look titled and showing the image | sheet | **keep** | Close: the list and fetch are `AttachmentListTests`; Quick Look is the system's previewer, and what it shows only XCUITest sees |
 | InboxTests | `testAnEmptyInboxSaysSo` | 0.3 | an empty mailbox shows the empty state | none | **delete**, deleted in #223 | Proved by `MailFeatureTests/MailModelTests.swift` anEmptyStoreShowsTheFirstSyncThenTheEmptyInbox; `Mail/MailModelTests.swift` aFailedSyncOverAnEmptyCachedInboxSaysWhy, which renders `InboxView` with the empty state |
-| InboxTests | `testAnHTMLMailRendersInAWebView` | 10.5 | a newsletter renders in a web view, whole, without running its script, each of three opens | none | **convert** | In `ios/PillarTests/Mail/MailWebViewTests.swift`. Script and height are proved (scriptsInMailNeverRun, theWebViewIsAsTallAsTheMail); rendering again on each reopen isn't |
+| InboxTests | `testAnHTMLMailRendersInAWebView` | 10.5 | a newsletter renders in a web view, whole, without running its script, each of three opens | none | **convert** | In `ios/Modules/Tests/MailWebTests/Page/MailWebViewTests.swift`. Script and height are proved (scriptsInMailNeverRun, theWebViewIsAsTallAsTheMail); rendering again on each reopen isn't |
 | InboxTests | `testAnimatedSwipesCloseTheGapInBothDirections` | 11.6 | with animations on, a swiped row goes and the next row closes the gap | gesture | **keep** |  |
 | InboxTests | `testArchiveFromThreadDetail` | 6.0 | Archive in a thread closes it and removes its row | none | **convert** | In `ios/PillarTests/Mail/ThreadViewTests.swift` (new). The archive itself is `PillarSyncTests/SyncEngineTests.swift` archivesLocallyAndDeliversBothWhileHistoryIsHeld; the button's wiring isn't |
 | InboxTests | `testBulkArchiveKeepsSelectedIDsThroughReordering` | 10.1 | in selection, a held touch during a reorder, ignored swipes and Archive remove exactly the selected threads | gesture | **keep** |  |

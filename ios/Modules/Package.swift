@@ -101,11 +101,13 @@ let package = Package(
         // The SDK's constants and the Keychain queries as values: no test calls the SDK or the Keychain.
         .testTarget(name: "PillarAuthLiveTests", dependencies: ["PillarAuthLive", "PillarAuth"]),
 
-        // What a mail's web view may load and run: the policy, the rule list and the scripts it is given, which of its remote
-        // images load, and what answers for its images. The web view itself is still in the iPhone app (PILLAR-272).
+        // A mail's web view, for both platforms: what it may load and run (the policy, the rule list, the scripts), which of
+        // its remote images load, its size, and the pages kept of the mails read last. What only one platform has is in
+        // MailWebView+iOS.swift and MailWebView+macOS.swift.
         .target(name: "MailWeb", dependencies: ["PillarStore", "PillarSync"], swiftSettings: extensionSafe),
-        // With no page: the app's own tests load mails in WebKit, on the iPhone's (decision 0166).
-        .testTarget(name: "MailWebTests", dependencies: ["MailWeb", "PillarStore", "PillarSync"]),
+        // Tests/MailWebTests/Page, which loads mails in WebKit, is also compiled into the app's own tests, to run on the
+        // iPhone's WebKit too (ios/project.yml).
+        .testTarget(name: "MailWebTests", dependencies: ["MailWeb", "PillarStore", "PillarSync", grdb]),
 
         // The models behind the inbox, a thread, search and snoozed mail, and the views both apps show as they are: a
         // conversation's row, a search's results and a conversation's menu. No other feature: compose reaches the mail

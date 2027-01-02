@@ -1,6 +1,4 @@
 import Foundation
-import MailFeature
-import MailWeb
 import Network
 import PillarStore
 import PillarSync
@@ -8,15 +6,9 @@ import SwiftUI
 import Synchronization
 import Testing
 import WebKit
-// The iPhone's hosted tests build this file, and so does PillarMacMailTests, a macOS test bundle that runs these suites
-// with no simulator (PILLAR-379, docs/ci-speed.md section 6). Each test only the iPhone can run is in `#if os(iOS)`.
-#if os(macOS)
-import AppKit
-#else
-import QuickLook
-import UIKit
-@testable import Pillar
-#endif
+@testable import MailWeb
+
+private typealias Host = ImageHost
 
 /// The web view HTML mail renders in (`MailWebPage`): what it loads, what it runs, where its links go and how tall
 /// it is. Fixture markup only, on example.com and a listener inside this process.
@@ -90,35 +82,6 @@ struct MailWebPageTests {
         plain.loadHTMLString(html, baseURL: nil)
         #expect(await eventually { listener.connections > 0 }, "The control never reached the listener")
     }
-
-    #if os(iOS)
-    /// FR-25, FR-26, FR-27: an HTML or SVG attachment opened in Quick Look loads none of its remote content, and
-    /// a script in it that would fetch from the listener makes no connection either.
-    @Test(arguments: ["mail.html", "mail.svg"])
-    func quickLookLoadsNoRemoteContent(name: String) async throws {
-        let listener = try await PixelListener()
-        defer { listener.stop() }
-        let base = "http://127.0.0.1:\(listener.port)"
-        let script = "<script>fetch('\(base)/script'); new Image().src = '\(base)/script.png'</script>"
-        let body = name.hasSuffix(".svg")
-            ? "<svg xmlns='http://www.w3.org/2000/svg'><image href='\(base)/svg.png' width='9' height='9'/>\(script)</svg>"
-            : Self.remoteMail(port: listener.port, httpsImages: true) + script
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appending(path: name)
-        try Data(body.utf8).write(to: file)
-
-        let host = try Host()
-        defer { host.close() }
-        let preview = QLPreviewController(), source = QuickLookPreview.Coordinator(url: file)
-        preview.dataSource = source
-        host.window.rootViewController?.present(preview, animated: false)
-        try await Task.sleep(for: .seconds(3))
-        #expect(preview.currentPreviewItem != nil, "Quick Look didn't take the file")
-        #expect(listener.connections == 0, "Quick Look made \(listener.connections) connection(s)")
-    }
-    #endif
 
     /// FR-25, as Kyle changed it on 2026-12-20 (PILLAR-D55, B): a mail's remote images load over https when it
     /// opens, with no tap, from an `<img>`, `srcset`, `<picture>`, an inline style's `url()` and a table
@@ -484,8 +447,8 @@ struct MailWebPageTests {
         #expect(await restarted.knownDimensions(for: [logo], generation: restarted.generation)[logo] == nil)
     }
 
-    /// FR-25: a failed fetch leaves nothing on disk, and sign-out erases cached images and prevents a
-    /// request already under way from writing its bytes when it eventually finishes.
+    /// FR-25: a failed fetch leaves nothing on disk, and erasing the cached images, as a sign-out does (`MailModelTests`
+    /// in `MailFeature`'s tests), prevents a request already under way from writing its bytes when it eventually finishes.
     @Test func signOutErasesRemoteImagesEvenWithAFetchUnderWay() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "RemoteImages-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -503,16 +466,13 @@ struct MailWebPageTests {
         #expect(await cache.image(at: url, generation: cache.generation) == nil)
         try await cache.store(logoPNG, mimeType: "image/png", at: other, generation: cache.generation)
 
-        let mail = MailModel(store: try MailStore.inMemory(), syncer: ScriptedSyncer(),
-                             attachments: FakeAttachmentCache(), sender: FakeMailSender(), drafts: .temporary(),
-                             remoteImageCache: cache)
         let held = HeldImages(logoPNG)
         let second = MailWebPage(open: { _ in }, trackers: TrackerHosts([]), fetcher: held,
                                   remoteImageCache: cache)
         host.show(second.webView)
         let load = Task { try await second.load(html) }
         while held.started == 0 { await Task.yield() }
-        try await mail.eraseAll()
+        try await cache.removeAllFiles()
         held.answer()
         try await load.value
         #expect(!FileManager.default.fileExists(atPath: folder.path))
@@ -530,7 +490,11 @@ struct MailWebPageTests {
         host.show(page.webView)
         try await page.load("<p id='t'>Hello</p><img id='logo' src='https://www.example.com/logo.png'>")
         let first = try await page.evaluate("document.getElementById('logo').getAttribute('src')")
+        #if os(iOS)
         try page.endContentProcess()
+        #else
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        #endif
         #expect(await page.shows("Hello"), "The mail stayed blank")
         #expect(await eventually { fetcher.asked.count == 2 }, "The reloaded mail's image wasn't fetched again")
         let second = try await page.evaluate("document.getElementById('logo').getAttribute('src')")
@@ -646,16 +610,7 @@ struct MailWebPageTests {
     /// its `max-width` lifted, then arrives and the page is zoomed out to fit it. A `cid:` image stands in for a
     /// remote one, whose listener can't answer over TLS: both end the same load, which is what measures again.
     @Test func theFitIsWorkedOutAgainOnceImagesLoad() async throws {
-        #if os(macOS)
         let wide = try solidPNG(width: 900, height: 60)
-        #else
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let wide = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 60), format: format).pngData { context in
-            UIColor.gray.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 900, height: 60))
-        }
-        #endif
         let cache = CountingCache(remote: ["2": wide], network: .held)
         let host = try Host()
         defer { host.close() }
@@ -988,15 +943,7 @@ struct MailWebPageTests {
     /// zoomed out with its sender's styles as they were, also when it is in a box that would clip it.
     @Test(arguments: ["", "overflow:hidden"])
     func anImageThatLoadsLaterUndoesTheCaps(clip: String) async throws {
-        #if os(macOS)
         let wide = try solidPNG(width: 650, height: 60)
-        #else
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let wide = UIGraphicsImageRenderer(size: CGSize(width: 650, height: 60), format: format).pngData { context in
-            context.fill(CGRect(x: 0, y: 0, width: 650, height: 60))
-        }
-        #endif
         let cache = CountingCache(remote: ["2": wide], network: .held)
         let host = try Host()
         defer { host.close() }
@@ -1063,6 +1010,7 @@ struct MailWebPageTests {
         #expect(try await page.evaluate("String(document.querySelector('[style]'))") == "null")
     }
 
+    #if os(iOS)
     /// When WebKit's content process ends, as iOS does under memory pressure, the mail loads again rather than
     /// staying blank, with remote content still blocked (FR-25).
     @Test func theMailLoadsAgainWhenTheContentProcessEnds() async throws {
@@ -1136,7 +1084,6 @@ struct MailWebPageTests {
         }
     }
 
-    #if os(iOS)
     @Test func theFooterAppearsAtTheMeasuredHeightBeforeAStalledImageFinishes() async throws {
         let silent = try await PixelListener(answers: false)
         defer { silent.stop() }
@@ -1148,10 +1095,11 @@ struct MailWebPageTests {
             """
         for _ in 0..<2 {
             let footer = Reports()
-            let controller = UIHostingController(rootView: MailWebView(html: html, accessibilityID: "mail-body") {
-                Button("Reply") {}
-                    .onAppear { footer.count += 1 }
-            })
+            let controller = UIHostingController(
+                rootView: MailWebView(html: html, accessibilityID: "mail-body", open: { _ in }) {
+                    Button("Reply") {}
+                        .onAppear { footer.count += 1 }
+                })
             host.show(controller.view)
             controller.view.frame.size = CGSize(width: 390, height: 600)
             controller.view.layoutIfNeeded()
@@ -1171,7 +1119,7 @@ struct MailWebPageTests {
         defer { host.close() }
         let html = "<p id='t'>Hello</p><p>Second line</p>"
         let shownText = Reports()
-        var view = MailWebView(html: html, accessibilityID: "mail-body") { EmptyView() }
+        var view = MailWebView(html: html, accessibilityID: "mail-body", open: { _ in }) { EmptyView() }
         view.onFallbackShown = { shownText.texts.append($0) }
         let controller = UIHostingController(rootView: view)
         host.show(controller.view)
@@ -1191,7 +1139,6 @@ struct MailWebPageTests {
         #expect(shownText.texts == [HTMLText.plainText(fromHTML: html)], "The fallback showed \(shownText.texts)")
         #expect(shownText.texts.first?.contains("Hello") == true && shownText.texts.first?.contains("Second line") == true)
     }
-    #endif
 
     /// Reopening the thread loads the mail again with a fresh count: a page that used up its reloads loads and
     /// reloads again after `load(_:)`, where the old count would have stopped it.
@@ -1217,15 +1164,13 @@ struct MailWebPageTests {
         #expect(await nextEnd.next() == true, "The count wasn't reset")
         #expect(await page.shows("Hello again"), "The mail didn't come back after the reset")
     }
-
-    #if os(iOS)
-    @MainActor private static func webViewIfAny(in view: UIView) -> WKWebView? {
+    private static func webViewIfAny(in view: UIView) -> WKWebView? {
         if let web = view as? WKWebView { return web }
         for sub in view.subviews { if let found = webViewIfAny(in: sub) { return found } }
         return nil
     }
 
-    @MainActor private static func webView(in view: UIView) async throws -> WKWebView? {
+    private static func webView(in view: UIView) async throws -> WKWebView? {
         _ = await eventually { webViewIfAny(in: view) != nil }
         return webViewIfAny(in: view)
     }
@@ -1235,7 +1180,7 @@ struct MailWebPageTests {
 
     /// Every way a mail can name a remote resource, each over http and https, at the listener. The image kinds are
     /// over http only unless `httpsImages`, since a mail's https images now load (FR-25, decision 0063).
-    private static func remoteMail(port: UInt16, httpsImages: Bool) -> String {
+    static func remoteMail(port: UInt16, httpsImages: Bool) -> String {
         ["http", "https"].map { scheme in
             let base = "\(scheme)://127.0.0.1:\(port)"
             let images = scheme == "http" || httpsImages ? """
@@ -1579,83 +1524,9 @@ private final class Reports {
     var texts: [String] = []
 }
 
-#if os(macOS)
-/// A borderless window of its own, as wide as a phone, for web views to load in. The bundle has no host app, so this
-/// makes the process an application first.
-///
-/// Its scroll bars are overlay ones, as the iPhone's scroll indicators are, which take none of the page's width. Without
-/// this, macOS picks by the pointing device: a Mac with a trackpad gets overlay ones, but CI's VM, with none, gets
-/// scroll bars that are always shown and take 17 of the page's 390 points while the web view is shorter than its mail,
-/// so the page is laid out 373 wide (PILLAR-379, job 162182610294). The setting is this process's only.
-@MainActor
-private final class Host {
-    let window: NSWindow
-
-    init() throws {
-        UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "WhenScrolling"],
-                                                forName: UserDefaults.argumentDomain)
-        _ = NSApplication.shared
-        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 390, height: 844), styleMask: [.borderless],
-                          backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.orderFrontRegardless()
-    }
-
-    func show(_ view: NSView) {
-        view.frame = CGRect(x: 0, y: 0, width: 390, height: max(view.frame.height, 1))
-        window.contentView?.addSubview(view)
-    }
-
-    func close() {
-        window.orderOut(nil)
-        window.contentView = nil
-    }
-}
-
-/// A PNG of one colour, `width` by `height` pixels, as `UIGraphicsImageRenderer` at scale 1 draws one on the iPhone.
-/// The pixels are written as bytes: `setColor(_:atX:y:)` with a grey `NSColor` logs two colour space lines a pixel.
-private func solidPNG(width: Int, height: Int) throws -> Data {
-    let image = try #require(NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
-        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: width * 4, bitsPerPixel: 32))
-    let pixels = try #require(image.bitmapData)
-    for offset in stride(from: 0, to: width * height * 4, by: 4) {
-        pixels[offset] = 128
-        pixels[offset + 1] = 128
-        pixels[offset + 2] = 128
-        pixels[offset + 3] = 255
-    }
-    return try #require(image.representation(using: .png, properties: [:]))
-}
-#else
-/// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
-@MainActor
-private final class Host {
-    let window: UIWindow
-
-    init() throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        window = UIWindow(windowScene: scene)
-        window.rootViewController = UIViewController()
-        window.isHidden = false
-    }
-
-    func show(_ view: UIView) {
-        view.frame = CGRect(x: 0, y: 0, width: 390, height: max(view.frame.height, 1))
-        window.rootViewController?.view.addSubview(view)
-    }
-
-    func close() {
-        window.isHidden = true
-        window.rootViewController = nil
-    }
-}
-#endif
-
 /// A TCP listener on the loopback that counts connections and answers each with a 1-pixel GIF over HTTP. A TLS
 /// connection counts too: its handshake fails, but only after the connection is made.
-private final class PixelListener: Sendable {
+final class PixelListener: Sendable {
     let port: UInt16
     private let listener: NWListener
     private let count = Counter()
@@ -1790,16 +1661,20 @@ private final class HeldImages: RemoteImageFetching {
 }
 
 extension WKWebView {
+    #if os(iOS)
     fileprivate var processID: pid_t { value(forKey: "_webProcessIdentifier") as? pid_t ?? 0 }
 
     /// Ends WebKit's content process for this page, as iOS does under memory pressure: SIGKILL to the process by
     /// its ID. WebKit's own `_killWebContentProcess` asks ExtensionKit to end it, which on the simulator sometimes
     /// fails ("Failed to terminate process") and leaves the process running, so a test could read the old page.
+    ///
+    /// On the simulator only: the modules' tests run on people's own Macs, where a test signals no process.
     fileprivate func endContentProcess() throws {
         let pid = processID
         try #require(pid > 0, "The page has no content process")
         try #require(kill(pid, SIGKILL) == 0, "kill: \(String(cString: strerror(errno)))")
     }
+    #endif
 
     /// Whether the fixture's `t` paragraph reads `text` within `tries` tenths of a second, read every hundredth, so
     /// it returns as soon as it does.
@@ -1822,7 +1697,9 @@ extension MailWebPage {
         return value as? String ?? String(describing: value)
     }
 
+    #if os(iOS)
     fileprivate func endContentProcess() throws { try webView.endContentProcess() }
+    #endif
 
     fileprivate func shows(_ text: String, tries: Int = 100) async -> Bool {
         await webView.shows(text, tries: tries)

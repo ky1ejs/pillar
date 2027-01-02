@@ -164,9 +164,12 @@ for tests in "$PACKAGE"/Tests/*/; do
     continue
   fi
   ran+=" $name"
-  # grep fails when it prints nothing, which is no failure of the tests.
+  # An entry of the system's log says how many lines it has. WebKit's have several.
   run_bundle "$products/$name.xctest/Contents/MacOS/$name" | tee -a "$TESTS_LOG" \
-    | { grep --line-buffered -vE '◇ |^OSLOG ' || true; } || test_status=$?
+    | awk '/^OSLOG / { skip = match($0, /lines:[0-9]+/) ? substr($0, RSTART + 6, RLENGTH - 6) - 1 : 0; next }
+        skip > 0 { skip--; next }
+        /◇ / { next }
+        { print; fflush() }' || test_status=$?
 done
 log "tests took $((SECONDS - start)) s"
 if [ -n "$skipped" ]; then

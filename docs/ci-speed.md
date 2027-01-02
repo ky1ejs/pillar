@@ -309,6 +309,8 @@ Kyle asked, on 2026-12-28, "Why are we still using the sim?" and "So there no wa
 
 **The answer: no, not now.** The simulator's own costs are its boot and the wait before the first hosted test: 39 s and 105 s in main's job 162124296730. They stay while any hosted test does. About 267 s of the hosted bundle's 350 s tests the iPhone's own views, the iPhone's WebKit layout or iPhone-only features, and Kyle kept another 75.6 s on the simulator, the mail tests that would rest on macOS's WebKit standing in for the iPhone's (PILLAR-D160 B). If everything marked "can leave" below left, the hosted phase would go from 456 s to about 448 s. Had he accepted the stand-in, it would have been about 372 s. The job would still boot a simulator either way.
 
+**Since then,** decision 0196 (PILLAR-272) removed the bundle and the option: the tests are `MailWeb`'s own, and `scripts/test-modules` runs them on the Mac too. The rest of this section is as it was on 2026-12-29.
+
 The Mac's bundle stays in the repo and runs only when asked: `scripts/test-mac --mail-web` builds `PillarMacMailTests` from its own scheme and runs it after `PillarMacTests`. CI's `test-mac` passes no option, so it builds and runs what it did before (decision 0166). It is kept for `MailWeb`'s move into its module (PILLAR-272) and for a move of tests should PILLAR-D160 be reopened.
 
 ### 6.1 `MailWebPageTests` on the Mac

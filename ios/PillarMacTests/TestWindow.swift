@@ -5,10 +5,10 @@ import Testing
 /// Waits for `condition`, for up to 20 seconds (decision 0176). `seen` says what there is instead.
 @MainActor
 func eventually(
-    seen: () -> String = { "" }, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () throws -> Bool
+    seen: () -> String = { "" }, sourceLocation: SourceLocation = #_sourceLocation, _ condition: () async throws -> Bool
 ) async throws {
     let deadline = ContinuousClock.now + .seconds(20)
-    while try !condition() {
+    while try await !condition() {
         try #require(ContinuousClock.now < deadline, "It didn't happen in 20 s. \(seen())", sourceLocation: sourceLocation)
         try await Task.sleep(for: .milliseconds(10))
     }

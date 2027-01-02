@@ -1,7 +1,6 @@
 import Foundation
 import PillarSync
-// WebKit brings in UIKit's colours on the iPhone and AppKit's on the Mac, which `linkColor` reads. The tint it asks for by
-// name is in the app's asset catalogue, not the module's: it is each app's own accent colour.
+// WebKit brings in UIKit's colours on the iPhone and AppKit's on the Mac, which `linkColor` reads.
 import WebKit
 
 /// A message's HTML as the web view loads it, and the locks on what it may load (decisions 0054, 0063 and 0069).
@@ -15,7 +14,7 @@ import WebKit
 /// content JavaScript is off for the web view, and the policy allows no script either. FR-27: inline images load
 /// from `cid:` URLs, which the app answers from the message's own parts (`MailImageSchemeHandler`), never from the
 /// network.
-public enum MailHTML {
+enum MailHTML {
     /// The policy every mail is loaded under, the same for every mail: no script, no frame, no form, no base URL,
     /// and nothing remote. Images may come from `cid:`, the message's own parts, and `pillar-image:`, the remote
     /// images the check approved.
@@ -26,7 +25,7 @@ public enum MailHTML {
 
     /// The content rule list, in WebKit's JSON: block every load whose URL has an authority (`scheme://`). The mail
     /// itself is `about:blank`, and `data:`, `cid:` and `pillar-image:` URLs have no authority, so they still load.
-    public static let rules = #"[{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}]"#
+    static let rules = #"[{"trigger":{"url-filter":"^[a-z0-9+.-]+://"},"action":{"type":"block"}}]"#
 
     /// What goes in front of a mail's own markup: the policy, no referrer, no DNS prefetch, a page as wide as the
     /// screen, light colours (the mail's own colours assume a light page), images no wider than the page, and the
@@ -68,7 +67,7 @@ public enum MailHTML {
     /// rules, is drawn at its own shape inside its box (`object-fit:contain`), since the page's width caps the box's
     /// width. A mail's own `aspect-ratio` or `object-fit` stays. It reaches the DOM through the
     /// prototypes, so a mail's `id` or `name` can't stand in for anything it uses.
-    public static let heldImages = """
+    static let heldImages = """
         (() => {
           const images = Array.from(Reflect.get(Document.prototype, 'images', document));
           if (!images.length) { return; }
@@ -146,15 +145,7 @@ public enum MailHTML {
 
     /// The app's tint (`AccentColor`) as CSS, in its light appearance: a mail's page is always light.
     static let linkColor: String = {
-        #if os(macOS)
-        var tint = NSColor.systemBlue
-        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
-            tint = (NSColor(named: "AccentColor") ?? .systemBlue).usingColorSpace(.sRGB) ?? .systemBlue
-        }
-        #else
-        let tint = (UIColor(named: "AccentColor") ?? .systemBlue)
-            .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
-        #endif
+        let tint = MailWebPlatform.tint
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         tint.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let byte = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
@@ -168,7 +159,7 @@ public enum MailHTML {
     /// It first notes whether the mail's own viewport, the last one after the app's in `head`, asks for the device's
     /// width: such a mail says it lays itself out for a phone, which `MailWidth.capScript` reads (decision 0121).
     /// The note is under a symbol in the app's own world, so nothing in the mail can set it.
-    public static let viewport = """
+    static let viewport = """
         (() => {
           const deviceWidth = Symbol.for('\(deviceWidthNote)');
           window[deviceWidth] = false;
@@ -200,7 +191,7 @@ public enum MailHTML {
     /// The mail's markup as it is, with `head` first so the policy precedes the mail. A doctype stays first,
     /// also behind a byte order mark or comments (`prolog`), so the mail keeps the mode it asked for.
     /// The app's viewport is restored from WebKit's DOM after parsing, rather than stripping markup in Swift.
-    public static func document(_ html: String) -> String {
+    static func document(_ html: String) -> String {
         guard let prolog = prolog(html) else { return head + html }
         let scalars = html.unicodeScalars
         return String(scalars[prolog]) + head + String(scalars[prolog.upperBound...])

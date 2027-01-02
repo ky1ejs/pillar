@@ -1,23 +1,12 @@
 import Foundation
-import MailWeb
 import PillarStore
 import PillarSync
 import Testing
-import UIKit
-import WebKit
-@testable import Pillar
-
-/// A made-up 160 by 48 PNG, the fake Gmail's newsletter logo.
-let logoPNG = FakeGmailServer.logo
-
-extension TrackerHosts {
-    /// A list of these hosts, read as the file is.
-    init(_ hosts: [String]) { self.init(text: hosts.joined(separator: "\n")) }
-}
+@testable import MailWeb
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
-struct MailImagesTests {
+struct InlineImagePageTests {
     private func page(_ cache: any AttachmentCaching, parts: [MessagePart] = InlineFixture.parts) -> MailWebPage {
         MailWebPage(open: { _ in }, images: MailImages(messageID: InlineFixture.messageID, parts: parts, cache: cache))
     }
@@ -191,72 +180,9 @@ struct MailImagesTests {
         #expect(try await page.text() == "Hello")
         #expect(try await page.logoSize() == "0x0")
     }
-
 }
 
 @MainActor
 private final class HeightLog {
     var all: [CGFloat] = []
-}
-
-/// A window of its own in the test host's scene, as wide as a phone, for web views to load in.
-@MainActor
-final class ImageHost {
-    let window: UIWindow
-
-    init() throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        window = UIWindow(windowScene: scene)
-        window.rootViewController = UIViewController()
-        window.isHidden = false
-    }
-
-    func show(_ view: UIView) {
-        view.frame = CGRect(x: 0, y: 0, width: 390, height: max(view.frame.height, 1))
-        window.rootViewController?.view.addSubview(view)
-    }
-
-    func close() {
-        window.isHidden = true
-        window.rootViewController = nil
-    }
-}
-
-extension MailWebPage {
-    /// Runs the app's own JavaScript in its own world and returns the result as text.
-    @discardableResult
-    func run(_ script: String) async throws -> String {
-        let value = try await webView.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
-        return value as? String ?? String(describing: value)
-    }
-
-    /// The natural size of image `id`, as `<width>x<height>`: `0x0` for an image that hasn't loaded.
-    func size(of id: String) async throws -> String {
-        try await run("""
-            (() => { const i = document.getElementById('\(id)'); return i ? i.naturalWidth + 'x' + i.naturalHeight : 'none'; })()
-            """)
-    }
-
-    func logoSize() async throws -> String { try await size(of: "logo") }
-
-    /// The text of the fixture's `t` paragraph.
-    func text() async throws -> String {
-        try await run("String(document.getElementById('t') && document.getElementById('t').textContent)")
-    }
-
-    /// Whether the fixture's `t` paragraph reads `text` within about 10 seconds.
-    func showsText(_ expected: String) async -> Bool {
-        await waitUntil { (try? await self.text()) == expected }
-    }
-}
-
-/// Whether `condition` holds within 30 seconds, checked every hundredth of a second, so it returns as soon as it does.
-@MainActor
-func waitUntil(_ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return await condition()
 }

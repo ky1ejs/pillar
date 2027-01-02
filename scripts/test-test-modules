@@ -56,6 +56,7 @@ printf '%s\n' '#!/usr/bin/env bash' 'echo "'"$xcode"'"' >"$tmp/bin/xcode-select"
 printf '%s\n' '#!/usr/bin/env bash' \
   'echo "helper $*" >>"$CALLS"' \
   'echo "OSLOG 1 80 I 0 {version:2}	Initialization successful"' \
+  'printf "OSLOG 1 80 L 0 {t:1,type:\"Error\",subsystem:\"com.example.app\",lines:3}	one\nsecond line of the log\nthird line of the log\n"' \
   'case "$MODE $2" in' \
   '  fail-test*PillarStoreTests) echo "✘ Test aTest() failed"; exit 1 ;;' \
   '  warn-runtime*PillarStoreTests)' \
@@ -96,7 +97,7 @@ swift build $common --show-bin-path
 helper --test-bundle-path $store $store --testing-library swift-testing
 helper --test-bundle-path $sync $sync --testing-library swift-testing" ] || fail "a passing run called: $(cat "$CALLS")"
 grep -qF '✔ Test aTest() passed' "$tmp/out" || fail "the tests' output wasn't shown: $(cat "$tmp/out")"
-grep -qE 'started|OSLOG' "$tmp/out" && fail "the line a test prints as it starts, or the system's log, was shown"
+grep -qE 'started|OSLOG|line of the log' "$tmp/out" && fail "the line a test prints as it starts, or the system's log, was shown"
 pass "it builds the package with its tests, then runs each test bundle, from ios/Package.resolved's pins, and leaves no copy of them"
 
 echo kept >"$state"

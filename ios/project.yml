@@ -92,7 +92,7 @@ targets:
       # Google's SDK and the Keychain. Only app targets link it (decision 0126).
       - package: Modules
         product: PillarAuthLive
-      # What a mail's web view may load and run; the web view itself is still in this target.
+      # A mail's web view.
       - package: Modules
         product: MailWeb
       - package: Modules
@@ -165,6 +165,8 @@ targets:
       - path: Modules/Tests/ComposeFeatureTests/Shared
       # A configured build's Info.plist, and one made-up mail.
       - path: Modules/Tests/PillarRootTests/Shared
+      # The tests that load a mail in WebKit, which scripts/test-modules runs on the Mac's. They run here on the iPhone's.
+      - path: Modules/Tests/MailWebTests/Page
     dependencies:
       - target: Pillar
       # The tests import the modules too, but don't link them: they use the app's copy, through
@@ -216,6 +218,9 @@ targets:
       # Google's SDK and the Keychain. Only app targets link it (decision 0126).
       - package: Modules
         product: PillarAuthLive
+      # A mail's web view. Only the app's tests show it so far (PILLAR-273).
+      - package: Modules
+        product: MailWeb
       - package: Modules
         product: MailFeature
       - package: Modules
@@ -267,7 +272,6 @@ targets:
     platform: macOS
     sources:
       - path: PillarMacTests
-        excludes: [MailWeb]
       # A configured build's Info.plist, and one made-up mail.
       - path: Modules/Tests/PillarRootTests/Shared
     dependencies:
@@ -280,41 +284,6 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pillar.app/Contents/MacOS/Pillar"
         BUNDLE_LOADER: "$(TEST_HOST)"
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks"]
-
-  # The iPhone's mail web view tests, built for macOS with the app's mail web view code, to run with no simulator
-  # (PILLAR-379, docs/ci-speed.md section 6). The iPhone's files themselves, not copies: what only one platform has is in
-  # `#if os(macOS)` in them. No host app: the Mac app's copy of the modules has only what it uses, no web view yet, and a
-  # hosted bundle that linked the modules itself would put a second copy of what both have in its process. Only
-  # `scripts/test-mac --mail-web` builds and runs it, from the PillarMac-MailWeb scheme, with Xcode's xctest; CI doesn't
-  # (decision 0166). It is kept for MailWeb's move into its module (PILLAR-272) and a move of tests should PILLAR-D160 be
-  # reopened. Only the iPhone app ships it.
-  PillarMacMailTests:
-    type: bundle.unit-test
-    platform: macOS
-    sources:
-      - path: PillarMacTests/MailWeb
-      - path: Pillar/Mail/MailWebView.swift
-      - path: PillarTests/Mail/MailWebViewTests.swift
-      - path: Modules/Tests/MailFeatureTests/Shared
-    dependencies:
-      - package: Modules
-        product: PillarStore
-      - package: Modules
-        product: PillarSync
-      - package: Modules
-        product: MailWeb
-      - package: Modules
-        product: MailFeature
-      # Not embedded: scripts/test-mac points the run at the build folder's copy, as Xcode does for a test.
-      - package: GRDB
-        product: GRDB-dynamic
-        embed: false
-    settings:
-      base:
-        SDKROOT: macosx
-        PRODUCT_BUNDLE_IDENTIFIER: dev.kylejs.pillar.mac-mail-tests
-        CODE_SIGN_IDENTITY: "-"
-        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@loader_path/../Frameworks"]
 
 schemes:
   Pillar:
@@ -358,17 +327,6 @@ schemes:
       commandLineArguments:
         "--pillar-fake-auth=signed-in": true
         "--pillar-fake-auth=signed-out": false
-  # Only for scripts/test-mac --mail-web (decision 0166): a scheme of its own, so the PillarMac scheme's build doesn't
-  # build the bundle a default run never runs.
-  PillarMac-MailWeb:
-    build:
-      targets:
-        PillarMacMailTests: [test]
-    test:
-      config: Debug
-      gatherCoverageData: false
-      targets:
-        - name: PillarMacMailTests
   # One test target each, for scripts/test-ios --no-ui and --ui-only (decision 0153): build-for-testing builds every
   # test target in its scheme, -skip-testing and -only-testing included, so the Pillar scheme above would build the
   # bundle such a run never runs. Nothing else uses them; the app is built, run and archived from Pillar.
